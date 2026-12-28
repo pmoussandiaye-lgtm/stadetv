@@ -218,6 +218,7 @@ export function parseM3uPlaylist(content: string, options: ParseM3uOptions): Spo
       catchupDays,
       catchupTemplate: meta.attrs['catchup-source'],
       tvgId: meta.attrs['tvg-id'] || undefined,
+      groupTitle: groupTitle.trim() || undefined,
       sourceId: options.sourceId,
       sourceName: options.sourceName,
       status: 'untested',

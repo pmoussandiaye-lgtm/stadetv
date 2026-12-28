@@ -23,6 +23,7 @@ export const VodView: React.FC<VodViewProps> = ({
   const [tab, setTab] = useState<'movies' | 'series'>('movies');
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Tous');
+  const [resumeOnly, setResumeOnly] = useState(false);
   const [expandedSeriesId, setExpandedSeriesId] = useState<string | null>(null);
   const [loadingSeriesId, setLoadingSeriesId] = useState<string | null>(null);
   const [loadedEpisodesMap, setLoadedEpisodesMap] = useState<Record<string, SeriesEpisode[]>>({});
@@ -33,14 +34,20 @@ export const VodView: React.FC<VodViewProps> = ({
     return ['Tous', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'))];
   }, [tab, movies, series]);
 
+  const inProgressMoviesCount = useMemo(
+    () => movies.filter((m) => (resumeMap[`vod-movie-${m.id}`] || 0) > 10).length,
+    [movies, resumeMap]
+  );
+
   const filteredMovies = useMemo(() => {
     const q = search.trim().toLowerCase();
     return movies.filter((m) => {
+      if (resumeOnly && (resumeMap[`vod-movie-${m.id}`] || 0) <= 10) return false;
       if (selectedCategory !== 'Tous' && m.categoryName !== selectedCategory) return false;
       if (q && !`${m.title} ${m.categoryName} ${m.synopsis}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [movies, search, selectedCategory]);
+  }, [movies, search, selectedCategory, resumeOnly, resumeMap]);
 
   const filteredSeries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -190,11 +197,49 @@ export const VodView: React.FC<VodViewProps> = ({
                 </option>
               ))}
             </select>
+
+            {tab === 'movies' && inProgressMoviesCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setResumeOnly((v) => !v)}
+                aria-pressed={resumeOnly}
+                className={`h-9 px-3 border text-xs font-semibold whitespace-nowrap transition-colors ${
+                  resumeOnly
+                    ? 'border-[#D9381E] bg-[#D9381E] text-white'
+                    : 'border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#16191F] text-[#121316] dark:text-[#F3F2EE] hover:border-[#D9381E]'
+                }`}
+              >
+                En cours ({inProgressMoviesCount})
+              </button>
+            )}
           </div>
         </div>
       </div>
 
       {tab === 'movies' && (
+        filteredMovies.length === 0 ? (
+          <div className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316] p-8 text-center space-y-3">
+            <p className="text-sm font-medium text-[#121316] dark:text-[#F3F2EE]">
+              Aucun film disponible pour cette sélection.
+            </p>
+            <p className="text-xs text-[#5C5F66] dark:text-[#9699A0]">
+              Réinitialisez les filtres ou actualisez votre compte Xtream Codes pour charger vos films VOD.
+            </p>
+            {(search || selectedCategory !== 'Tous' || resumeOnly) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setSelectedCategory('Tous');
+                  setResumeOnly(false);
+                }}
+                className="px-4 py-2 bg-[#121316] dark:bg-[#F3F2EE] text-white dark:text-[#08090B] text-xs font-semibold"
+              >
+                Tout afficher
+              </button>
+            )}
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredMovies.map((movie) => {
             const resumeSec = resumeMap[`vod-movie-${movie.id}`] || 0;
@@ -258,9 +303,20 @@ export const VodView: React.FC<VodViewProps> = ({
             );
           })}
         </div>
+        )
       )}
 
       {tab === 'series' && (
+        filteredSeries.length === 0 ? (
+          <div className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316] p-8 text-center space-y-3">
+            <p className="text-sm font-medium text-[#121316] dark:text-[#F3F2EE]">
+              Aucune série disponible pour cette sélection.
+            </p>
+            <p className="text-xs text-[#5C5F66] dark:text-[#9699A0]">
+              Connectez ou actualisez votre compte Xtream Codes pour charger votre catalogue de séries.
+            </p>
+          </div>
+        ) : (
         <div className="space-y-3">
           {filteredSeries.map((s) => {
             const isExpanded = expandedSeriesId === s.id;
@@ -318,12 +374,18 @@ export const VodView: React.FC<VodViewProps> = ({
                         Aucun épisode disponible pour cette série.
                       </div>
                     ) : (
-                      episodes.map((ep) => (
+                      episodes.map((ep) => {
+                        const epResumeSec = resumeMap[`vod-ep-${s.id}-${ep.id}`] || 0;
+                        const epPct = Math.min(
+                          100,
+                          Math.round((epResumeSec / Math.max(1, ep.durationMinutes * 60)) * 100)
+                        );
+                        return (
                         <div
                           key={ep.id}
                           className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F3F2EE] dark:hover:bg-[#14171D] transition-colors"
                         >
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <p className="text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] truncate">
                               <span className="font-mono-num text-[#D9381E] mr-2">
                                 S{String(ep.seasonNumber).padStart(2, '0')}E{String(ep.episodeNumber).padStart(2, '0')}
@@ -335,6 +397,14 @@ export const VodView: React.FC<VodViewProps> = ({
                                 {ep.synopsis}
                               </p>
                             )}
+                            {epResumeSec > 10 && (
+                              <div className="mt-1.5 flex items-center gap-2 max-w-[200px]">
+                                <div className="flex-1 h-1 bg-[#DDDCD5] dark:bg-[#25282E]">
+                                  <div className="h-full bg-[#D9381E]" style={{ width: `${epPct}%` }} />
+                                </div>
+                                <span className="text-[10px] font-mono-num text-[#D9381E]">{epPct}%</span>
+                              </div>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-3 shrink-0">
@@ -344,14 +414,15 @@ export const VodView: React.FC<VodViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handlePlayEpisode(s, ep)}
-                              className="px-3 h-8 border border-[#121316] dark:border-[#F3F2EE] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#121316] hover:text-white dark:hover:bg-[#F3F2EE] dark:hover:text-[#08090B] transition-colors"
+                              className="px-3 h-8 border border-[#121316] dark:border-[#F3F2EE] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#121316] hover:text-white dark:hover:bg-[#F3F2EE] dark:hover:text-[#08090B] transition-colors whitespace-nowrap"
                             >
                               <Play className="w-3 h-3 fill-current" />
-                              Lire
+                              {epResumeSec > 10 ? 'Reprendre' : 'Lire'}
                             </button>
                           </div>
                         </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 )}
@@ -359,6 +430,7 @@ export const VodView: React.FC<VodViewProps> = ({
             );
           })}
         </div>
+        )
       )}
     </section>
   );

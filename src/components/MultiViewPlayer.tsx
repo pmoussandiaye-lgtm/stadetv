@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import type { SportsChannel } from '../types/iptv';
 import { SPORT_BACKDROPS } from '../data/mediaAssets';
-import { RELIABLE_FALLBACK_HLS } from '../data/worldSportsCatalog';
 
 interface MultiViewPlayerProps {
   channels: SportsChannel[];
@@ -41,13 +40,13 @@ const MultiViewTile: React.FC<TileProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const [loading, setLoading] = useState(true);
-  const [useFallback, setUseFallback] = useState(false);
+  const [failed, setFailed] = useState(false);
 
-  const streamUrl = channel ? (useFallback ? channel.fallbackStreamUrl || RELIABLE_FALLBACK_HLS : channel.streamUrl) : '';
+  const streamUrl = channel?.streamUrl || '';
   const backdrop = SPORT_BACKDROPS[channel?.backdropKey || 'football'];
 
   useEffect(() => {
-    setUseFallback(false);
+    setFailed(false);
   }, [channel?.id]);
 
   useEffect(() => {
@@ -77,11 +76,8 @@ const MultiViewTile: React.FC<TileProps> = ({
 
     const handleFailure = () => {
       if (cancelled) return;
-      if (!useFallback && streamUrl !== RELIABLE_FALLBACK_HLS) {
-        setUseFallback(true);
-      } else {
-        setLoading(false);
-      }
+      setLoading(false);
+      setFailed(true);
     };
 
     if (Hls.isSupported() && (streamUrl.includes('.m3u8') || !video.canPlayType('application/vnd.apple.mpegurl'))) {
@@ -173,6 +169,11 @@ const MultiViewTile: React.FC<TileProps> = ({
           </span>
         </div>
 
+        {failed && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 text-xs text-white/90">
+            Chaîne indisponible
+          </div>
+        )}
         {loading && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/45">
             <RefreshCw className="w-5 h-5 animate-spin text-[#D9381E]" />

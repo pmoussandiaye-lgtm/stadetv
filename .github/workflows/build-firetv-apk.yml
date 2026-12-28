@@ -48,6 +48,22 @@ jobs:
           fi
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
 
+      # Même clé de signature à chaque compilation : l’APK se met à jour sans désinstaller
+      - name: Restaurer la clé de signature
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: stadetv-signing-key-v1
+
+      - name: Créer la clé de signature si absente
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10950 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Installer les dépendances
         run: npm install --legacy-peer-deps
 
@@ -56,7 +72,7 @@ jobs:
 
       - name: Générer et configurer le projet Android / Fire TV
         env:
-          STADETV_SERVER_URL: ${{ github.event.inputs.server_url || vars.STADETV_SERVER_URL || '' }}
+          STADETV_SERVER_URL: ${{ github.event.inputs.server_url || vars.STADETV_SERVER_URL || 'https://stadetv-pro.ai.studio' }}
         run: |
           rm -rf android
           npx cap add android

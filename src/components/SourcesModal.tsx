@@ -1,24 +1,11 @@
 import React, { useState } from 'react';
 import { Check, FileCode2, Globe, KeyRound, Link2, Loader2, Trash2, Upload, X } from 'lucide-react';
-import type { PlaylistSource, SportsChannel, TvCategory, VodMovieItem, VodSeriesItem } from '../types/iptv';
-import {
-  buildXtreamLiveStreamUrl,
-  classifyCountry,
-  classifySport,
-  classifyTvCategory,
-  makeShortCode,
-  parseM3uPlaylist,
-  pickBackdropKey,
-} from '../utils/m3uParser';
-import { buildXtreamVodStreamUrl } from '../utils/iptvFeatures';
-import { sanitizeSafeMediaUrl, validateExternalHttpUrl } from '../utils/urlSecurity';
+import type { PlaylistSource, SportsChannel, TvCategory } from '../types/iptv';
+import { parseM3uPlaylist } from '../utils/m3uParser';
+import { validateExternalHttpUrl } from '../utils/urlSecurity';
+import { connectXtreamAccount, type XtreamVodImportPayload } from '../utils/xtreamImport';
 
-export interface XtreamVodImportPayload {
-  sourceId: string;
-  movies: VodMovieItem[];
-  series: VodSeriesItem[];
-  sessionCreds: { serverUrl: string; username: string; password: string };
-}
+export type { XtreamVodImportPayload };
 
 interface SourcesPanelProps {
   sources: PlaylistSource[];
@@ -204,122 +191,17 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({
     e.preventDefault();
     clearFeedback();
 
-    if (!xtreamServer.trim() || !xtreamUser.trim() || !xtreamPass.trim()) {
-      setErrorMsg('Tous les champs Xtream Codes (Serveur, Identifiant, Mot de passe) sont requis.');
-      return;
-    }
-
     setBusy(true);
     try {
-      const res = await fetch('/api/xtream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          serverUrl: xtreamServer.trim(),
-          username: xtreamUser.trim(),
-          password: xtreamPass,
-        }),
+      const result = await connectXtreamAccount({
+        name: xtreamName,
+        serverUrl: xtreamServer,
+        username: xtreamUser,
+        password: xtreamPass,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Connexion Xtream Codes refusée.');
-      }
-
-      const sourceId = `xtream-${Date.now()}`;
-      const label = xtreamName.trim() || `Xtream (${xtreamUser.trim()})`;
-      const creds = { serverUrl: xtreamServer.trim(), username: xtreamUser.trim(), password: xtreamPass };
-
-      const mappedChannels: SportsChannel[] = (data.streams || []).map(
-        (s: { streamId: number; name: string; icon?: string; epgId?: string; categoryName?: string; catchupDays?: number }, idx: number) => {
-          const probe = `${s.name} ${s.categoryName || ''}`;
-          const category = classifyTvCategory(probe);
-          const sport = category === 'Sport' ? classifySport(probe) : undefined;
-          const { country, code } = classifyCountry(probe);
-          return {
-            id: `${sourceId}-${s.streamId || idx}`,
-            name: s.name,
-            shortCode: makeShortCode(s.name),
-            country,
-            countryCode: code,
-            category,
-            sport,
-            streamUrl: buildXtreamLiveStreamUrl(creds, s.streamId, 'm3u8'),
-            logoUrl: sanitizeSafeMediaUrl(s.icon),
-            backdropKey: pickBackdropKey(category, sport),
-            quality: /4K|UHD/i.test(s.name) ? '4K' : /1080|FHD/i.test(s.name) ? '1080p' : 'HD',
-            language: 'Multi',
-            isFreePublic: false,
-            catchupDays: s.catchupDays || 0,
-            tvgId: s.epgId || undefined,
-            sourceId,
-            sourceName: label,
-            status: 'untested',
-            description: `${s.categoryName || category} — Connecté via Xtream Codes`,
-          };
-        }
-      );
-
-      const mappedVodMovies: VodMovieItem[] = (data.vodStreams || []).map(
-        (v: { streamId: number; name: string; icon?: string; rating?: string; categoryName?: string; containerExtension?: string }, idx: number) => ({
-          id: `${sourceId}-vod-${v.streamId || idx}`,
-          title: v.name,
-          categoryName: v.categoryName || 'Films VOD',
-          durationMinutes: 95,
-          rating: v.rating || undefined,
-          quality: /4K|UHD/i.test(v.name) ? '4K' : /1080|FHD/i.test(v.name) ? '1080p' : 'HD',
-          language: 'Multi',
-          synopsis: `${v.categoryName || 'Film VOD'} — Importé depuis ${label}`,
-          streamUrl: buildXtreamVodStreamUrl(creds, v.streamId, v.containerExtension || 'mp4'),
-          posterUrl: sanitizeSafeMediaUrl(v.icon),
-          backdropKey: 'motorsport',
-          sourceId,
-          sourceName: label,
-        })
-      );
-
-      const mappedSeries: VodSeriesItem[] = (data.series || []).map(
-        (s: { seriesId: number; name: string; cover?: string; plot?: string; rating?: string; releaseDate?: string; categoryName?: string }, idx: number) => ({
-          id: `${sourceId}-series-${s.seriesId || idx}`,
-          seriesId: s.seriesId,
-          title: s.name,
-          categoryName: s.categoryName || 'Séries VOD',
-          year: s.releaseDate ? String(s.releaseDate).slice(0, 4) : undefined,
-          rating: s.rating || undefined,
-          language: 'Multi',
-          synopsis: s.plot || `${s.categoryName || 'Série VOD'} — Importée depuis ${label}`,
-          posterUrl: sanitizeSafeMediaUrl(s.cover),
-          backdropKey: 'tennis',
-          sourceId,
-          sourceName: label,
-          episodes: [],
-          xtreamSourceId: sourceId,
-        })
-      );
-
-      if (mappedChannels.length === 0 && mappedVodMovies.length === 0 && mappedSeries.length === 0) {
-        setErrorMsg('Connexion réussie, mais aucun flux direct ou VOD trouvé sur ce compte Xtream.');
-        return;
-      }
-
-      const newSource: PlaylistSource = {
-        id: sourceId,
-        name: label,
-        type: 'xtream',
-        xtreamServer: xtreamServer.trim(),
-        xtreamUsername: xtreamUser.trim(),
-        channelCount: mappedChannels.length,
-        addedAt: new Date().toISOString(),
-        lastSyncAt: new Date().toISOString(),
-        status: 'active',
-      };
-      onImportChannels(newSource, mappedChannels, {
-        sourceId,
-        movies: mappedVodMovies,
-        series: mappedSeries,
-        sessionCreds: creds,
-      });
+      onImportChannels(result.source, result.channels, result.vodPayload);
       setSuccessMsg(
-        `Compte Xtream connecté : ${mappedChannels.length} chaîne(s), ${mappedVodMovies.length} film(s) VOD et ${mappedSeries.length} série(s).`
+        `Compte Xtream connecté : ${result.channels.length} chaîne(s), ${result.vodPayload.movies.length} film(s) VOD et ${result.vodPayload.series.length} série(s).`
       );
       setXtreamPass('');
     } catch (err) {

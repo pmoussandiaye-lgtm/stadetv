@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Globe, Play, RefreshCw, Search, Star } from 'lucide-react';
+import { Check, Folder, Globe, Play, RefreshCw, Search, Star } from 'lucide-react';
 import type { EpgProgram, SportCategory, SportsChannel, TvCategory } from '../types/iptv';
 import { getCurrentProgramForChannel } from '../utils/epgEngine';
 
@@ -17,6 +17,7 @@ const SPORTS_LIST: SportCategory[] = [
 interface ChannelBrowserProps {
   channels: SportsChannel[];
   allCountries: string[];
+  allGroups?: string[];
   activeChannelId: string | null;
   favoriteIds: Set<string>;
   epgPrograms: EpgProgram[];
@@ -24,11 +25,13 @@ interface ChannelBrowserProps {
   selectedCategory: TvCategory;
   selectedSport: SportCategory;
   selectedCountry: string;
+  selectedGroup?: string;
   verifiedOnly: boolean;
   isBatchVerifying: boolean;
   onSearchChange: (q: string) => void;
   onSportChange: (sport: SportCategory) => void;
   onCountryChange: (country: string) => void;
+  onGroupChange?: (group: string) => void;
   onToggleVerifiedOnly: () => void;
   onBatchVerify: () => void;
   onSelectChannel: (channel: SportsChannel) => void;
@@ -39,6 +42,7 @@ interface ChannelBrowserProps {
 export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   channels,
   allCountries,
+  allGroups = [],
   activeChannelId,
   favoriteIds,
   epgPrograms,
@@ -46,11 +50,13 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   selectedCategory,
   selectedSport,
   selectedCountry,
+  selectedGroup = 'Tous',
   verifiedOnly,
   isBatchVerifying,
   onSearchChange,
   onSportChange,
   onCountryChange,
+  onGroupChange,
   onToggleVerifiedOnly,
   onBatchVerify,
   onSelectChannel,
@@ -125,6 +131,28 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
               </select>
             </div>
 
+            {allGroups.length > 0 && onGroupChange && (
+              <div className="relative">
+                <label htmlFor="group-filter" className="sr-only">
+                  Filtrer par bouquet fournisseur
+                </label>
+                <Folder className="w-3.5 h-3.5 text-[#7E828C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <select
+                  id="group-filter"
+                  value={selectedGroup}
+                  onChange={(e) => onGroupChange(e.target.value)}
+                  className="w-full h-9 pl-8 pr-3 text-xs border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#0B0C0E] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
+                >
+                  <option value="Tous">Tous les bouquets ({allGroups.length})</option>
+                  {allGroups.map((grp) => (
+                    <option key={grp} value={grp}>
+                      {grp}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {showSportSubFilter && (
               <div>
                 <label htmlFor="sport-subfilter" className="sr-only">
@@ -159,7 +187,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             <span>Flux vérifiés uniquement</span>
           </label>
 
-          {(selectedSport !== 'Tous' || selectedCountry !== 'Tous' || searchQuery || verifiedOnly || selectedCategory !== 'Tous') && (
+          {(selectedSport !== 'Tous' || selectedCountry !== 'Tous' || selectedGroup !== 'Tous' || searchQuery || verifiedOnly || selectedCategory !== 'Tous') && (
             <button
               type="button"
               onClick={onResetFilters}

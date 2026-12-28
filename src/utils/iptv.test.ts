@@ -9,19 +9,25 @@ import {
   classifyTvCategory,
   classifyCountry,
 } from './m3uParser';
-import { computeProgramMetrics, generateEpgForChannels, getCurrentProgramForChannel } from './epgEngine';
+import { computeProgramMetrics, getCurrentProgramForChannel, mapXtreamListings, parseXtreamLiveUrl } from './epgEngine';
 import {
   buildXtreamSeriesEpisodeUrl,
   buildXtreamVodStreamUrl,
+  computeBackNavigationAction,
+  extractChannelGroups,
+  formatXtreamExpiration,
   hashParentalPin,
   isChannelParentallyLocked,
   isScopeParentallyLocked,
   isValidFourDigitPin,
   pushRecentChannelId,
   resolveChannelByZapDigits,
+  resolveInitialWelcomeVisible,
+  selectCatalogChannels,
+  selectCatalogVod,
   verifyParentalPin,
 } from './iptvFeatures';
-import type { ParentalConfig, SportsChannel } from '../types/iptv';
+import type { ParentalConfig, PlaylistSource, SportsChannel, VodMovieItem, VodSeriesItem } from '../types/iptv';
 
 test('URL security blocks loopback, private IPs, metadata endpoints, and non-HTTP schemes', () => {
   assert.equal(validateExternalHttpUrl('https://iptv-org.github.io/iptv/categories/sports.m3u').valid, true);
@@ -101,7 +107,7 @@ test('Category, sport and country classifiers handle multilingual broadcast labe
   assert.equal(classifyCountry('Ivoire Channel', 'CI').country, 'Côte d’Ivoire');
 });
 
-test('EPG engine computes live progress and generates schedules for Sport and non-Sport channels', () => {
+test('EPG engine maps real Xtream listings and computes live progress', () => {
   const now = new Date('2026-12-28T15:30:00.000Z');
   const ch: SportsChannel = {
     id: 'ch-news',
@@ -122,8 +128,16 @@ test('EPG engine computes live progress and generates schedules for Sport and no
     description: 'Info internationale',
   };
 
-  const epg = generateEpgForChannels([ch], now);
-  assert.ok(epg.length >= 4);
+  const ref = parseXtreamLiveUrl('http://tv.example.com:8080/live/us%40er/p%2Fw/42.m3u8');
+  assert.deepEqual(ref, { serverUrl: 'http://tv.example.com:8080', username: 'us@er', password: 'p/w', streamId: '42' });
+  assert.equal(parseXtreamLiveUrl(ch.streamUrl), null);
+
+  const t = now.getTime();
+  const epg = mapXtreamListings(ch, [
+    { title: 'Journal', description: '', startMs: t - 600000, endMs: t + 600000 },
+    { title: '', description: 'sans titre', startMs: t, endMs: t + 1000 },
+  ]);
+  assert.equal(epg.length, 1);
   const current = getCurrentProgramForChannel(epg, 'ch-news', now);
   assert.ok(current, 'Expected an active live program at the current timestamp');
   const metrics = computeProgramMetrics(current!, now);
@@ -197,4 +211,211 @@ test('Parental PIN hashing, verification, and channel/scope locking enforce 4-di
   assert.equal(isScopeParentallyLocked('Sources M3U', config, false), true);
   assert.equal(isScopeParentallyLocked('VOD', config, true), false);
 });
+
+test('Catalog mode filtering isolates strictly Xtream channels and VOD in xtream_only mode', () => {
+  const mkChannel = (id: string, sourceId: string): SportsChannel => ({
+    id,
+    name: `Ch ${id}`,
+    shortCode: id.toUpperCase(),
+    country: 'Sénégal',
+    countryCode: 'SN',
+    category: 'Sport',
+    streamUrl: 'https://example.org/live.m3u8',
+    backdropKey: 'football',
+    quality: '1080p',
+    language: 'Français',
+    isFreePublic: sourceId === 'builtin',
+    catchupDays: 0,
+    sourceId,
+    sourceName: sourceId,
+    status: 'verified',
+    description: 'Test',
+  });
+
+  const sources: PlaylistSource[] = [
+    {
+      id: 'builtin',
+      name: 'Catalogue',
+      type: 'builtin',
+      channelCount: 2,
+      addedAt: '2026-01-01T00:00:00.000Z',
+      lastSyncAt: '2026-01-01T00:00:00.000Z',
+      status: 'active',
+    },
+    {
+      id: 'xtream-1',
+      name: 'Mon Xtream',
+      type: 'xtream',
+      channelCount: 2,
+      addedAt: '2026-01-01T00:00:00.000Z',
+      lastSyncAt: '2026-01-01T00:00:00.000Z',
+      status: 'active',
+    },
+    {
+      id: 'm3u-1',
+      name: 'Autre M3U',
+      type: 'm3u-url',
+      channelCount: 1,
+      addedAt: '2026-01-01T00:00:00.000Z',
+      lastSyncAt: '2026-01-01T00:00:00.000Z',
+      status: 'active',
+    },
+  ];
+
+  const builtin = [mkChannel('b1', 'builtin'), mkChannel('b2', 'builtin')];
+  const custom = [
+    mkChannel('x1', 'xtream-1'),
+    mkChannel('x2', 'xtream-1'),
+    mkChannel('m1', 'm3u-1'),
+  ];
+
+  const allMode = selectCatalogChannels(builtin, custom, sources, 'all', null);
+  assert.equal(allMode.length, 5);
+  assert.deepEqual(
+    allMode.map((c) => c.number),
+    [1, 2, 3, 4, 5]
+  );
+
+  const xtreamOnly = selectCatalogChannels(builtin, custom, sources, 'xtream_only', 'xtream-1');
+  assert.equal(xtreamOnly.length, 2);
+  assert.deepEqual(
+    xtreamOnly.map((c) => c.id),
+    ['x1', 'x2']
+  );
+  assert.deepEqual(
+    xtreamOnly.map((c) => c.number),
+    [1, 2]
+  );
+
+  const xtreamAny = selectCatalogChannels(builtin, custom, sources, 'xtream_only', null);
+  assert.equal(xtreamAny.length, 2);
+  assert.equal(xtreamAny.some((c) => c.sourceId === 'builtin' || c.sourceId === 'm3u-1'), false);
+
+  const bMovies: VodMovieItem[] = [
+    {
+      id: 'bm-1',
+      title: 'Film Gratuit',
+      categoryName: 'Action',
+      durationMinutes: 90,
+      quality: 'HD',
+      language: 'FR',
+      synopsis: 'Test',
+      streamUrl: 'https://example.org/bm1.mp4',
+      backdropKey: 'motorsport',
+      sourceId: 'builtin',
+      sourceName: 'App',
+    },
+  ];
+  const xMovies: VodMovieItem[] = [
+    {
+      id: 'xm-1',
+      title: 'Film Xtream',
+      categoryName: 'Cinéma',
+      durationMinutes: 110,
+      quality: '1080p',
+      language: 'FR',
+      synopsis: 'Test',
+      streamUrl: 'https://example.org/xm1.mp4',
+      backdropKey: 'motorsport',
+      sourceId: 'xtream-1',
+      sourceName: 'Mon Xtream',
+    },
+  ];
+  const bSeries: VodSeriesItem[] = [
+    {
+      id: 'bs-1',
+      title: 'Série Gratuite',
+      categoryName: 'Doc',
+      language: 'FR',
+      synopsis: 'Test',
+      backdropKey: 'tennis',
+      sourceId: 'builtin',
+      sourceName: 'App',
+      episodes: [],
+    },
+  ];
+  const xSeries: VodSeriesItem[] = [];
+
+  const vodAll = selectCatalogVod(bMovies, bSeries, xMovies, xSeries, 'all', null);
+  assert.equal(vodAll.movies.length, 2);
+  assert.equal(vodAll.series.length, 1);
+
+  const vodXtream = selectCatalogVod(bMovies, bSeries, xMovies, xSeries, 'xtream_only', 'xtream-1');
+  assert.equal(vodXtream.movies.length, 1);
+  assert.equal(vodXtream.movies[0].id, 'xm-1');
+  assert.equal(vodXtream.series.length, 0);
+});
+
+test('Xtream expiration formatting, bouquet extraction, auto-launch, and Fire TV Back priority work deterministically', () => {
+  const now = Date.UTC(2026, 11, 28, 12, 0, 0);
+  const in30Days = Math.floor((now + 30 * 86400 * 1000) / 1000);
+  const in3Days = Math.floor((now + 3 * 86400 * 1000) / 1000);
+  const past5Days = Math.floor((now - 5 * 86400 * 1000) / 1000);
+
+  assert.equal(formatXtreamExpiration(null, now).state, 'unlimited');
+  assert.equal(formatXtreamExpiration(in30Days, now).state, 'ok');
+  assert.equal(formatXtreamExpiration(in3Days, now).state, 'expiring');
+  assert.equal(formatXtreamExpiration(past5Days, now).state, 'expired');
+
+  const groups = extractChannelGroups([
+    { groupTitle: 'FR | SPORT' },
+    { groupTitle: 'AF | SÉNÉGAL' },
+    { groupTitle: 'FR | SPORT' },
+    { groupTitle: undefined },
+  ]);
+  assert.deepEqual(groups, ['AF | SÉNÉGAL', 'FR | SPORT']);
+
+  assert.equal(resolveInitialWelcomeVisible(true, 'ask', false), false);
+  assert.equal(resolveInitialWelcomeVisible(false, 'ask', true), true);
+  assert.equal(resolveInitialWelcomeVisible(false, 'all', false), false);
+  assert.equal(resolveInitialWelcomeVisible(false, 'xtream_only', true), false);
+  assert.equal(resolveInitialWelcomeVisible(false, 'xtream_only', false), true);
+
+  assert.equal(
+    computeBackNavigationAction({
+      showWelcomeScreen: false,
+      hasZapDigits: true,
+      isFullscreen: true,
+      hasOpenModal: true,
+      hasActiveReplay: true,
+      section: 'vod',
+    }),
+    'clear_zap'
+  );
+  assert.equal(
+    computeBackNavigationAction({
+      showWelcomeScreen: false,
+      hasZapDigits: false,
+      isFullscreen: false,
+      hasOpenModal: false,
+      hasActiveReplay: false,
+      section: 'vod',
+    }),
+    'go_live'
+  );
+  assert.equal(
+    computeBackNavigationAction({
+      showWelcomeScreen: false,
+      hasZapDigits: false,
+      isFullscreen: false,
+      hasOpenModal: false,
+      hasActiveReplay: false,
+      section: 'live',
+    }),
+    'open_welcome'
+  );
+  assert.equal(
+    computeBackNavigationAction({
+      showWelcomeScreen: true,
+      hasZapDigits: false,
+      isFullscreen: false,
+      hasOpenModal: false,
+      hasActiveReplay: false,
+      section: 'live',
+    }),
+    'none'
+  );
+});
+
+
 

@@ -119,6 +119,7 @@ if (mainActivityPath) {
   const fireTvMainActivity = `${pkgLine}
 
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -144,8 +145,27 @@ public class MainActivity extends BridgeActivity {
             webView.requestFocus();
         }
     }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                WebView webView = this.bridge.getWebView();
+                webView.evaluateJavascript(
+                    "(function(){ if (window.__STADETV_HANDLE_BACK__) { return window.__STADETV_HANDLE_BACK__() ? '1' : '0'; } return '0'; })()",
+                    value -> {
+                        if (!"\"1\"".equals(value) && !"1".equals(value)) {
+                            runOnUiThread(MainActivity.super::onBackPressed);
+                        }
+                    }
+                );
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
 }
 `;
   fs.writeFileSync(mainActivityPath, fireTvMainActivity, 'utf8');
-  console.log(`✓ MainActivity.java optimisé pour Fire TV (lecture auto HLS + écran actif) : ${path.relative(rootDir, mainActivityPath)}`);
+  console.log(`✓ MainActivity.java optimisé pour Fire TV (lecture auto HLS + écran actif + bouton Retour) : ${path.relative(rootDir, mainActivityPath)}`);
 }

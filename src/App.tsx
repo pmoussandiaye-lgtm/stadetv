@@ -9,11 +9,14 @@ import {
   FolderHeart,
   Grid2x2,
   History,
+  Home,
+  KeyRound,
   Lock,
   Monitor,
   Moon,
   Plus,
   Radio,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sun,
@@ -23,6 +26,8 @@ import {
 } from 'lucide-react';
 import type {
   AppSection,
+  AutoLaunchMode,
+  CatalogMode,
   EpgProgram,
   FavoriteFolder,
   LiveMatchScore,
@@ -39,19 +44,25 @@ import type {
   VodSeriesItem,
 } from './types/iptv';
 import {
-  buildFallbackLiveScores,
   REPLAY_CATALOG,
   WORLD_FREE_SPORTS_CHANNELS,
 } from './data/worldSportsCatalog';
 import { FREE_VOD_MOVIES, FREE_VOD_SERIES } from './data/vodCatalog';
-import { generateEpgForChannels, getCurrentProgramForChannel, getNextProgramForChannel } from './utils/epgEngine';
+import { getCurrentProgramForChannel, getNextProgramForChannel, loadXtreamEpg, parseXtreamLiveUrl } from './utils/epgEngine';
 import {
   buildXtreamSeriesEpisodeUrl,
+  computeBackNavigationAction,
+  extractChannelGroups,
+  formatXtreamExpiration,
   isChannelParentallyLocked,
   isScopeParentallyLocked,
   pushRecentChannelId,
   resolveChannelByZapDigits,
+  resolveInitialWelcomeVisible,
+  selectCatalogChannels,
+  selectCatalogVod,
 } from './utils/iptvFeatures';
+import { connectXtreamAccount } from './utils/xtreamImport';
 import { auth, signInWithGoogle, signOutUser } from './firebase';
 import {
   deletePlaylistSourceMetadata,
@@ -72,6 +83,7 @@ import { VodView } from './components/VodView';
 import { ParentalModal } from './components/ParentalModal';
 import { AccountModal } from './components/AccountModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
+import { WelcomeScreen } from './components/WelcomeScreen';
 
 const STORAGE_KEYS = {
   CUSTOM_CHANNELS: 'stadetv_custom_channels_v2',
@@ -83,7 +95,21 @@ const STORAGE_KEYS = {
   TV_MODE: 'stadetv_tv_mode_v1',
   RECENT_CHANNELS: 'stadetv_recent_channels_v1',
   PARENTAL: 'stadetv_parental_v1',
+  CATALOG_MODE: 'stadetv_catalog_mode_v1',
+  ACTIVE_XTREAM_SOURCE: 'stadetv_active_xtream_source_v1',
+  AUTO_LAUNCH: 'stadetv_auto_launch_v1',
+  XTREAM_LOCAL_CREDS: 'stadetv_xtream_local_creds_v1',
+  XTREAM_VOD_MOVIES: 'stadetv_xtream_vod_movies_v1',
+  XTREAM_VOD_SERIES: 'stadetv_xtream_vod_series_v1',
 };
+
+type XtreamCredsMap = Record<string, { serverUrl: string; username: string; password: string }>;
+
+declare global {
+  interface Window {
+    __STADETV_HANDLE_BACK__?: () => boolean;
+  }
+}
 
 const TV_CATEGORIES: TvCategory[] = [
   'Tous',
@@ -183,6 +209,29 @@ interface LiveToast {
 }
 
 export default function App() {
+  const [autoLaunchMode, setAutoLaunchMode] = useState<AutoLaunchMode>(() =>
+    readStorage<AutoLaunchMode>(STORAGE_KEYS.AUTO_LAUNCH, 'ask')
+  );
+  const [sources, setSources] = useState<PlaylistSource[]>(() =>
+    readStorage(STORAGE_KEYS.SOURCES, DEFAULT_SOURCES)
+  );
+  const [showWelcomeScreen, setShowWelcomeScreen] = useState<boolean>(() => {
+    const autostart =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('autostart') === '1';
+    const savedAuto = readStorage<AutoLaunchMode>(STORAGE_KEYS.AUTO_LAUNCH, 'ask');
+    const savedSources = readStorage<PlaylistSource[]>(STORAGE_KEYS.SOURCES, DEFAULT_SOURCES);
+    const hasXtream = savedSources.some((s) => s.type === 'xtream');
+    return resolveInitialWelcomeVisible(autostart, savedAuto, hasXtream);
+  });
+  const [catalogMode, setCatalogMode] = useState<CatalogMode>(() => {
+    const savedAuto = readStorage<AutoLaunchMode>(STORAGE_KEYS.AUTO_LAUNCH, 'ask');
+    if (savedAuto === 'all' || savedAuto === 'xtream_only') return savedAuto;
+    return readStorage<CatalogMode>(STORAGE_KEYS.CATALOG_MODE, 'all');
+  });
+  const [activeXtreamSourceId, setActiveXtreamSourceId] = useState<string | null>(() =>
+    readStorage<string | null>(STORAGE_KEYS.ACTIVE_XTREAM_SOURCE, null)
+  );
   const [section, setSection] = useState<AppSection>('live');
   const [sourcesModalOpen, setSourcesModalOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -205,9 +254,6 @@ export default function App() {
   const [builtinStatuses, setBuiltinStatuses] = useState<
     Record<string, { status: SportsChannel['status']; latencyMs?: number }>
   >({});
-  const [sources, setSources] = useState<PlaylistSource[]>(() =>
-    readStorage(STORAGE_KEYS.SOURCES, DEFAULT_SOURCES)
-  );
   const [favoriteFolders, setFavoriteFolders] = useState<FavoriteFolder[]>(() =>
     readStorage(STORAGE_KEYS.FAVORITE_FOLDERS, DEFAULT_FOLDERS)
   );
@@ -245,24 +291,67 @@ export default function App() {
   );
   const [sessionUnlocked, setSessionUnlocked] = useState(false);
 
-  const [xtreamVodMovies, setXtreamVodMovies] = useState<VodMovieItem[]>([]);
-  const [xtreamVodSeries, setXtreamVodSeries] = useState<VodSeriesItem[]>([]);
-  const xtreamSessionCredsRef = useRef<Record<string, { serverUrl: string; username: string; password: string }>>({});
+  const [xtreamVodMovies, setXtreamVodMovies] = useState<VodMovieItem[]>(() =>
+    readStorage<VodMovieItem[]>(STORAGE_KEYS.XTREAM_VOD_MOVIES, [])
+  );
+  const [xtreamVodSeries, setXtreamVodSeries] = useState<VodSeriesItem[]>(() =>
+    readStorage<VodSeriesItem[]>(STORAGE_KEYS.XTREAM_VOD_SERIES, [])
+  );
+  const [localXtreamCreds, setLocalXtreamCreds] = useState<XtreamCredsMap>(() =>
+    readStorage<XtreamCredsMap>(STORAGE_KEYS.XTREAM_LOCAL_CREDS, {})
+  );
+  const xtreamSessionCredsRef = useRef<XtreamCredsMap>(
+    readStorage<XtreamCredsMap>(STORAGE_KEYS.XTREAM_LOCAL_CREDS, {})
+  );
+  const [refreshingSourceId, setRefreshingSourceId] = useState<string | null>(null);
 
   const [zapDigits, setZapDigits] = useState<string>('');
   const zapTimerRef = useRef<number | null>(null);
+
+  const xtreamSources = useMemo(
+    () => sources.filter((s) => s.type === 'xtream'),
+    [sources]
+  );
+
+  const xtreamChannelCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const ch of customChannels) {
+      counts[ch.sourceId] = (counts[ch.sourceId] || 0) + 1;
+    }
+    return counts;
+  }, [customChannels]);
+
+  const activeXtreamSource = useMemo(
+    () => xtreamSources.find((s) => s.id === activeXtreamSourceId) || xtreamSources[0] || null,
+    [xtreamSources, activeXtreamSourceId]
+  );
 
   const allChannels = useMemo<SportsChannel[]>(() => {
     const base = WORLD_FREE_SPORTS_CHANNELS.map((ch) => {
       const override = builtinStatuses[ch.id];
       return override ? { ...ch, status: override.status, latencyMs: override.latencyMs } : ch;
     });
-    const merged = [...customChannels, ...base];
-    return merged.map((ch, idx) => ({ ...ch, number: idx + 1 }));
-  }, [customChannels, builtinStatuses]);
+    return selectCatalogChannels(
+      base,
+      customChannels,
+      sources,
+      catalogMode,
+      activeXtreamSourceId
+    );
+  }, [customChannels, builtinStatuses, sources, catalogMode, activeXtreamSourceId]);
 
-  const allVodMovies = useMemo(() => [...xtreamVodMovies, ...FREE_VOD_MOVIES], [xtreamVodMovies]);
-  const allVodSeries = useMemo(() => [...xtreamVodSeries, ...FREE_VOD_SERIES], [xtreamVodSeries]);
+  const { movies: allVodMovies, series: allVodSeries } = useMemo(
+    () =>
+      selectCatalogVod(
+        FREE_VOD_MOVIES,
+        FREE_VOD_SERIES,
+        xtreamVodMovies,
+        xtreamVodSeries,
+        catalogMode,
+        activeXtreamSourceId
+      ),
+    [xtreamVodMovies, xtreamVodSeries, catalogMode, activeXtreamSourceId]
+  );
 
   const [activeChannelId, setActiveChannelId] = useState<string>(WORLD_FREE_SPORTS_CHANNELS[0].id);
   const [activeReplay, setActiveReplay] = useState<ReplayItem | null>(null);
@@ -271,10 +360,11 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState<TvCategory>('Tous');
   const [selectedSport, setSelectedSport] = useState<SportCategory>('Tous');
   const [selectedCountry, setSelectedCountry] = useState<string>('Tous');
+  const [selectedGroup, setSelectedGroup] = useState<string>('Tous');
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [isBatchVerifying, setIsBatchVerifying] = useState(false);
 
-  const [scores, setScores] = useState<LiveMatchScore[]>(() => buildFallbackLiveScores());
+  const [scores, setScores] = useState<LiveMatchScore[]>([]);
   const [scoresLoading, setScoresLoading] = useState(false);
   const [scoresUpdatedAt, setScoresUpdatedAt] = useState<string | null>(null);
 
@@ -307,6 +397,32 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.PARENTAL, JSON.stringify(parental));
   }, [parental]);
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.CATALOG_MODE, JSON.stringify(catalogMode));
+  }, [catalogMode]);
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_XTREAM_SOURCE, JSON.stringify(activeXtreamSourceId));
+  }, [activeXtreamSourceId]);
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.AUTO_LAUNCH, JSON.stringify(autoLaunchMode));
+  }, [autoLaunchMode]);
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.XTREAM_LOCAL_CREDS, JSON.stringify(localXtreamCreds));
+  }, [localXtreamCreds]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.XTREAM_VOD_MOVIES, JSON.stringify(xtreamVodMovies.slice(0, 150)));
+    } catch {
+      // Ignore storage quota overflow on huge VOD libraries
+    }
+  }, [xtreamVodMovies]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.XTREAM_VOD_SERIES, JSON.stringify(xtreamVodSeries.slice(0, 100)));
+    } catch {
+      // Ignore storage quota overflow
+    }
+  }, [xtreamVodSeries]);
 
   const cloudPayload = useMemo<CloudSyncPayload>(
     () => ({
@@ -419,19 +535,23 @@ export default function App() {
     document.documentElement.classList.toggle('tv-mode', tvMode);
   }, [tvMode]);
 
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [showWelcomeScreen]);
+
   const fetchLiveScores = useCallback(async () => {
     setScoresLoading(true);
     try {
       const res = await fetch('/api/live-scores');
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data.matches) && data.matches.length > 0) {
+        if (Array.isArray(data.matches)) {
           setScores(data.matches);
           setScoresUpdatedAt(data.updatedAt || new Date().toISOString());
         }
       }
     } catch {
-      // Keep fallback scores
+      // Hors ligne : on garde les derniers scores reels recus
     } finally {
       setScoresLoading(false);
     }
@@ -441,7 +561,28 @@ export default function App() {
     fetchLiveScores();
   }, [fetchLiveScores]);
 
-  const epgPrograms = useMemo(() => generateEpgForChannels(allChannels), [allChannels]);
+  // Real guide only: programmes come from the user's own Xtream provider
+  const [epgByChannel, setEpgByChannel] = useState<Record<string, EpgProgram[]>>({});
+  const epgRequestedAtRef = useRef<Map<string, number>>(new Map());
+  const epgPrograms = useMemo(() => Object.values(epgByChannel).flat(), [epgByChannel]);
+  const guideChannels = useMemo(
+    () => allChannels.filter((c) => c.sourceId.startsWith('xtream-') && parseXtreamLiveUrl(c.streamUrl) !== null),
+    [allChannels]
+  );
+  const requestEpg = useCallback(async (channels: SportsChannel[]) => {
+    const requestedAt = epgRequestedAtRef.current;
+    const due = channels.filter(
+      (c) => c.sourceId.startsWith('xtream-') && parseXtreamLiveUrl(c.streamUrl) !== null && Date.now() - (requestedAt.get(c.id) || 0) > 20 * 60000
+    );
+    if (due.length === 0) return;
+    due.forEach((c) => requestedAt.set(c.id, Date.now()));
+    try {
+      const loaded = await loadXtreamEpg(due);
+      setEpgByChannel((prev) => ({ ...prev, ...loaded }));
+    } catch {
+      due.forEach((c) => requestedAt.delete(c.id));
+    }
+  }, []);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<TvCategory, number> = {
@@ -466,20 +607,26 @@ export default function App() {
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
   }, [allChannels, selectedCategory]);
 
+  const allGroups = useMemo(() => {
+    const subset = selectedCategory === 'Tous' ? allChannels : allChannels.filter((c) => c.category === selectedCategory);
+    return extractChannelGroups(subset);
+  }, [allChannels, selectedCategory]);
+
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return allChannels.filter((ch) => {
       if (selectedCategory !== 'Tous' && ch.category !== selectedCategory) return false;
       if (selectedCategory === 'Sport' && selectedSport !== 'Tous' && ch.sport !== selectedSport) return false;
       if (selectedCountry !== 'Tous' && ch.country !== selectedCountry) return false;
+      if (selectedGroup !== 'Tous' && ch.groupTitle !== selectedGroup) return false;
       if (verifiedOnly && ch.status !== 'verified') return false;
       if (q) {
-        const haystack = `${ch.name} ${ch.country} ${ch.category} ${ch.sport || ''} ${ch.description}`.toLowerCase();
+        const haystack = `${ch.name} ${ch.country} ${ch.category} ${ch.sport || ''} ${ch.groupTitle || ''} ${ch.description}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       return true;
     });
-  }, [allChannels, searchQuery, selectedCategory, selectedSport, selectedCountry, verifiedOnly]);
+  }, [allChannels, searchQuery, selectedCategory, selectedSport, selectedCountry, selectedGroup, verifiedOnly]);
 
   const activeChannel = useMemo(
     () => allChannels.find((c) => c.id === activeChannelId) || allChannels[0] || null,
@@ -507,6 +654,10 @@ export default function App() {
     favoriteFolders.forEach((f) => f.channelIds.forEach((id) => ids.add(id)));
     return ids;
   }, [favoriteFolders]);
+
+  useEffect(() => {
+    if (activeChannel) void requestEpg([activeChannel]);
+  }, [activeChannel, requestEpg]);
 
   const currentProgram = activeChannel ? getCurrentProgramForChannel(epgPrograms, activeChannel.id) : undefined;
   const nextProgram = activeChannel ? getNextProgramForChannel(epgPrograms, activeChannel.id) : undefined;
@@ -584,24 +735,74 @@ export default function App() {
     [allChannels, handleSelectChannel]
   );
 
+  const handleBackNavigation = useCallback((): boolean => {
+    const action = computeBackNavigationAction({
+      showWelcomeScreen,
+      hasZapDigits: Boolean(zapDigits),
+      isFullscreen: Boolean(document.fullscreenElement),
+      hasOpenModal: sourcesModalOpen || accountModalOpen || parentalModal.open,
+      hasActiveReplay: Boolean(activeReplay),
+      section,
+    });
+
+    switch (action) {
+      case 'clear_zap':
+        if (zapTimerRef.current) window.clearTimeout(zapTimerRef.current);
+        setZapDigits('');
+        return true;
+      case 'exit_fullscreen':
+        document.exitFullscreen().catch(() => {});
+        return true;
+      case 'close_modal':
+        if (sourcesModalOpen) setSourcesModalOpen(false);
+        if (accountModalOpen) setAccountModalOpen(false);
+        if (parentalModal.open) setParentalModal((p) => ({ ...p, open: false }));
+        return true;
+      case 'exit_replay':
+        setActiveReplay(null);
+        return true;
+      case 'go_live':
+        setSection('live');
+        return true;
+      case 'open_welcome':
+        setShowWelcomeScreen(true);
+        return true;
+      case 'none':
+      default:
+        return false;
+    }
+  }, [
+    showWelcomeScreen,
+    zapDigits,
+    sourcesModalOpen,
+    accountModalOpen,
+    parentalModal.open,
+    activeReplay,
+    section,
+  ]);
+
+  useEffect(() => {
+    window.__STADETV_HANDLE_BACK__ = handleBackNavigation;
+    return () => {
+      delete window.__STADETV_HANDLE_BACK__;
+    };
+  }, [handleBackNavigation]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isTyping = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
 
-      if (e.key === 'Escape') {
-        if (zapDigits) {
-          if (zapTimerRef.current) window.clearTimeout(zapTimerRef.current);
-          setZapDigits('');
-          return;
+      if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
+        if (isTyping && e.key !== 'Escape') return;
+        const handled = handleBackNavigation();
+        if (handled) {
+          e.preventDefault();
         }
-        if (sourcesModalOpen) setSourcesModalOpen(false);
-        if (accountModalOpen) setAccountModalOpen(false);
-        if (parentalModal.open) setParentalModal((p) => ({ ...p, open: false }));
         return;
       }
 
-      if (isTyping || sourcesModalOpen || accountModalOpen || parentalModal.open) return;
+      if (showWelcomeScreen || isTyping || sourcesModalOpen || accountModalOpen || parentalModal.open) return;
 
       if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -622,17 +823,26 @@ export default function App() {
         return;
       }
 
-      if (e.key === 'PageUp' || e.key === 'ChannelUp') {
+      if (e.key === 'PageUp' || e.key === 'ChannelUp' || e.key === 'MediaTrackNext') {
         e.preventDefault();
         zapChannel(1);
-      } else if (e.key === 'PageDown' || e.key === 'ChannelDown') {
+      } else if (e.key === 'PageDown' || e.key === 'ChannelDown' || e.key === 'MediaTrackPrevious') {
         e.preventDefault();
         zapChannel(-1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sourcesModalOpen, accountModalOpen, parentalModal.open, zapDigits, zapChannel, commitNumericZap]);
+  }, [
+    showWelcomeScreen,
+    sourcesModalOpen,
+    accountModalOpen,
+    parentalModal.open,
+    zapDigits,
+    zapChannel,
+    commitNumericZap,
+    handleBackNavigation,
+  ]);
 
   const zapPreviewChannel = useMemo(
     () => (zapDigits ? resolveChannelByZapDigits(allChannels, zapDigits) : null),
@@ -798,9 +1008,121 @@ export default function App() {
     setXtreamVodMovies((prev) => prev.filter((m) => m.sourceId !== sourceId));
     setXtreamVodSeries((prev) => prev.filter((s) => s.sourceId !== sourceId));
     delete xtreamSessionCredsRef.current[sourceId];
+    setLocalXtreamCreds((prev) => {
+      if (!(sourceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[sourceId];
+      return next;
+    });
+    if (activeXtreamSourceId === sourceId) {
+      const remainingXtream = sources.find((s) => s.type === 'xtream' && s.id !== sourceId);
+      setActiveXtreamSourceId(remainingXtream ? remainingXtream.id : null);
+    }
     if (user && user.emailVerified) {
       void deletePlaylistSourceMetadata(user.uid, sourceId).catch(() => {});
     }
+  };
+
+  const resetChannelFilters = () => {
+    setSearchQuery('');
+    setSelectedCategory('Tous');
+    setSelectedSport('Tous');
+    setSelectedCountry('Tous');
+    setSelectedGroup('Tous');
+    setVerifiedOnly(false);
+  };
+
+  const handleEnterAppCatalog = (rememberChoice = false) => {
+    setCatalogMode('all');
+    setActiveXtreamSourceId(null);
+    setAutoLaunchMode(rememberChoice ? 'all' : 'ask');
+    resetChannelFilters();
+    setActiveReplay(null);
+    setSection('live');
+    setShowWelcomeScreen(false);
+  };
+
+  const handleEnterSavedXtreamOnly = (sourceId: string, rememberChoice = false) => {
+    setCatalogMode('xtream_only');
+    setActiveXtreamSourceId(sourceId);
+    setAutoLaunchMode(rememberChoice ? 'xtream_only' : 'ask');
+    resetChannelFilters();
+    setActiveReplay(null);
+    const sourceChannels = customChannels.filter((ch) => ch.sourceId === sourceId);
+    if (sourceChannels.length > 0) {
+      setActiveChannelId(sourceChannels[0].id);
+      setSection('live');
+    } else {
+      setSection('vod');
+    }
+    setShowWelcomeScreen(false);
+  };
+
+  const handleConnectXtreamOnly = (
+    newSource: PlaylistSource,
+    imported: SportsChannel[],
+    vodPayload: XtreamVodImportPayload,
+    rememberLocalCreds = true,
+    rememberChoice = false
+  ) => {
+    handleImportChannels(newSource, imported, vodPayload);
+    if (rememberLocalCreds) {
+      setLocalXtreamCreds((prev) => ({
+        ...prev,
+        [newSource.id]: vodPayload.sessionCreds,
+      }));
+    }
+    setCatalogMode('xtream_only');
+    setActiveXtreamSourceId(newSource.id);
+    setAutoLaunchMode(rememberChoice ? 'xtream_only' : 'ask');
+    resetChannelFilters();
+    setShowWelcomeScreen(false);
+  };
+
+  const refreshableSourceIds = useMemo(() => {
+    const ids = new Set<string>(Object.keys(localXtreamCreds));
+    for (const key of Object.keys(xtreamSessionCredsRef.current)) {
+      ids.add(key);
+    }
+    return ids;
+  }, [localXtreamCreds, sources]);
+
+  const handleRefreshXtreamSource = async (sourceId: string) => {
+    const creds = xtreamSessionCredsRef.current[sourceId] || localXtreamCreds[sourceId];
+    const existing = sources.find((s) => s.id === sourceId);
+    if (!creds || !existing) return;
+
+    setRefreshingSourceId(sourceId);
+    try {
+      const result = await connectXtreamAccount({
+        name: existing.name,
+        serverUrl: creds.serverUrl,
+        username: creds.username,
+        password: creds.password,
+        existingSourceId: sourceId,
+      });
+      handleImportChannels(result.source, result.channels, result.vodPayload);
+      fireToastAlert(
+        `Source Xtream actualisée : ${result.source.name}`,
+        `${result.channels.length} chaîne(s), ${result.vodPayload.movies.length} film(s) et ${result.vodPayload.series.length} série(s).`
+      );
+    } catch (err) {
+      fireToastAlert(
+        'Actualisation Xtream impossible',
+        err instanceof Error ? err.message : 'Serveur Xtream injoignable.'
+      );
+    } finally {
+      setRefreshingSourceId(null);
+    }
+  };
+
+  const handleForgetLocalXtreamCreds = (sourceId: string) => {
+    delete xtreamSessionCredsRef.current[sourceId];
+    setLocalXtreamCreds((prev) => {
+      const next = { ...prev };
+      delete next[sourceId];
+      return next;
+    });
   };
 
   const handleLoadXtreamSeriesEpisodes = async (seriesItem: VodSeriesItem): Promise<SeriesEpisode[]> => {
@@ -983,6 +1305,32 @@ export default function App() {
     { id: 'favorites', shortLabel: 'Favoris', icon: FolderHeart },
   ];
 
+  if (showWelcomeScreen) {
+    return (
+      <>
+        <OfflineIndicator />
+        <WelcomeScreen
+          builtinChannelCount={WORLD_FREE_SPORTS_CHANNELS.length}
+          builtinVodCount={FREE_VOD_MOVIES.length + FREE_VOD_SERIES.length}
+          xtreamSources={xtreamSources}
+          xtreamChannelCounts={xtreamChannelCounts}
+          refreshableSourceIds={refreshableSourceIds}
+          refreshingSourceId={refreshingSourceId}
+          autoLaunchMode={autoLaunchMode}
+          themeMode={themeMode}
+          tvMode={tvMode}
+          onCycleTheme={cycleThemeMode}
+          onToggleTvMode={() => setTvMode((v) => !v)}
+          onEnterAppCatalog={handleEnterAppCatalog}
+          onEnterSavedXtreamOnly={handleEnterSavedXtreamOnly}
+          onRefreshXtreamSource={handleRefreshXtreamSource}
+          onForgetLocalXtreamCreds={handleForgetLocalXtreamCreds}
+          onConnectXtreamOnly={handleConnectXtreamOnly}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F3F2EE] dark:bg-[#08090B] text-[#121316] dark:text-[#F3F2EE]">
       <OfflineIndicator />
@@ -1101,6 +1449,28 @@ export default function App() {
           <div className="hidden sm:flex items-center gap-1.5 py-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => setShowWelcomeScreen(true)}
+              title={
+                catalogMode === 'xtream_only'
+                  ? `Mode Xtream uniquement (${activeXtreamSource?.name || 'Xtream'}) — Cliquer pour changer de source`
+                  : 'Revenir à l’écran d’accueil (Na ga def) pour choisir App ou Xtream seul'
+              }
+              className={`px-2.5 h-7 border text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                catalogMode === 'xtream_only'
+                  ? 'border-[#D9381E]/60 bg-[#D9381E]/10 text-[#D9381E]'
+                  : 'border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] text-[#121316] dark:text-[#E5E7EB] hover:border-[#D9381E]'
+              }`}
+            >
+              {catalogMode === 'xtream_only' ? (
+                <KeyRound className="w-3 h-3" />
+              ) : (
+                <Home className="w-3 h-3" />
+              )}
+              <span>{catalogMode === 'xtream_only' ? 'Xtream seul' : 'Accueil'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setAccountModalOpen(true)}
               title={user ? `Connecté : ${user.email}` : 'Synchroniser vos données avec Google'}
               className={`px-2.5 h-7 border text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
@@ -1186,6 +1556,22 @@ export default function App() {
 
       <main className="flex-1 w-full max-w-[1640px] mx-auto px-4 lg:px-6 py-4 lg:py-5 pb-20 lg:pb-8 space-y-5">
         <div className="flex sm:hidden items-center gap-1.5 overflow-x-auto thin-scrollbar pb-0.5">
+          <button
+            type="button"
+            onClick={() => setShowWelcomeScreen(true)}
+            className={`px-2.5 h-8 border text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              catalogMode === 'xtream_only'
+                ? 'border-[#D9381E] bg-[#D9381E]/10 text-[#D9381E]'
+                : 'border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#111316]'
+            }`}
+          >
+            {catalogMode === 'xtream_only' ? (
+              <KeyRound className="w-3 h-3" />
+            ) : (
+              <Home className="w-3 h-3" />
+            )}
+            <span>{catalogMode === 'xtream_only' ? 'Xtream seul' : 'Accueil'}</span>
+          </button>
           <button
             type="button"
             onClick={() => handleNavigateSection('multiview')}
@@ -1277,6 +1663,79 @@ export default function App() {
 
         {section === 'live' && (
           <div className="space-y-5">
+            {catalogMode === 'xtream_only' && (
+              <div className="px-4 py-2.5 border border-[#DDDCD5] dark:border-[#242830] bg-white dark:bg-[#111316] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#5C5F66] dark:text-[#A4A8B1]">
+                  <KeyRound className="w-3.5 h-3.5 text-[#D9381E] shrink-0" />
+                  <span>
+                    Affichage exclusif Xtream :{' '}
+                    <strong className="font-semibold text-[#121316] dark:text-[#F3F2EE]">
+                      {activeXtreamSource?.name || 'Mon compte Xtream'}
+                    </strong>{' '}
+                    ({allChannels.length} chaîne{allChannels.length > 1 ? 's' : ''})
+                  </span>
+                  {activeXtreamSource?.xtreamExpDate && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-num text-[11px] text-[#121316] dark:text-[#E5E7EB]">
+                        {formatXtreamExpiration(activeXtreamSource.xtreamExpDate).label}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  {activeXtreamSource && refreshableSourceIds.has(activeXtreamSource.id) && (
+                    <button
+                      type="button"
+                      disabled={refreshingSourceId === activeXtreamSource.id}
+                      onClick={() => void handleRefreshXtreamSource(activeXtreamSource.id)}
+                      className="text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] hover:text-[#D9381E] inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          refreshingSourceId === activeXtreamSource.id ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>Actualiser</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowWelcomeScreen(true)}
+                    className="text-xs font-semibold text-[#D9381E] hover:underline whitespace-nowrap"
+                  >
+                    Changer de mode →
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {catalogMode === 'xtream_only' && allChannels.length === 0 ? (
+              <section className="border border-[#DDDCD5] dark:border-[#242830] bg-white dark:bg-[#111316] p-8 text-center space-y-4">
+                <h2 className="font-display text-2xl font-semibold text-[#121316] dark:text-[#F3F2EE]">
+                  Aucune chaîne en direct sur ce compte Xtream
+                </h2>
+                <p className="text-sm text-[#5C5F66] dark:text-[#9699A0] max-w-md mx-auto">
+                  Connectez un autre code Xtream Codes ou ouvrez le catalogue complet de l’application pour regarder les chaînes disponibles.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowWelcomeScreen(true)}
+                    className="px-5 py-2.5 min-h-[42px] bg-[#D9381E] hover:bg-[#B82D16] text-white text-xs font-semibold transition-colors"
+                  >
+                    Retour à l’accueil (Na ga def)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleEnterAppCatalog(false)}
+                    className="px-5 py-2.5 min-h-[42px] border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#181B20] text-[#121316] dark:text-[#F3F2EE] text-xs font-semibold"
+                  >
+                    Ouvrir le catalogue de l’application
+                  </button>
+                </div>
+              </section>
+            ) : (
             <div className="grid grid-cols-1 xl:grid-cols-[1fr_380px] gap-4 items-start">
               <VideoPlayer
                 channel={activeChannel}
@@ -1298,6 +1757,7 @@ export default function App() {
               <ChannelBrowser
                 channels={filteredChannels}
                 allCountries={allCountries}
+                allGroups={allGroups}
                 activeChannelId={activeReplay ? null : activeChannel?.id || null}
                 favoriteIds={favoriteIds}
                 epgPrograms={epgPrograms}
@@ -1305,24 +1765,21 @@ export default function App() {
                 selectedCategory={selectedCategory}
                 selectedSport={selectedSport}
                 selectedCountry={selectedCountry}
+                selectedGroup={selectedGroup}
                 verifiedOnly={verifiedOnly}
                 isBatchVerifying={isBatchVerifying}
                 onSearchChange={setSearchQuery}
                 onSportChange={setSelectedSport}
                 onCountryChange={setSelectedCountry}
+                onGroupChange={setSelectedGroup}
                 onToggleVerifiedOnly={() => setVerifiedOnly((v) => !v)}
                 onBatchVerify={handleBatchVerify}
                 onSelectChannel={handleSelectChannel}
                 onToggleFavorite={handleToggleFavorite}
-                onResetFilters={() => {
-                  setSearchQuery('');
-                  setSelectedCategory('Tous');
-                  setSelectedSport('Tous');
-                  setSelectedCountry('Tous');
-                  setVerifiedOnly(false);
-                }}
+                onResetFilters={resetChannelFilters}
               />
             </div>
+            )}
 
             {recentChannels.length > 0 && (
               <section
@@ -1376,7 +1833,7 @@ export default function App() {
               </section>
             )}
 
-            {liveMatches.length > 0 && (
+            {catalogMode !== 'xtream_only' && liveMatches.length > 0 && (
               <section
                 aria-label="Scores sportifs en direct"
                 className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316]"
@@ -1451,7 +1908,8 @@ export default function App() {
 
         {section === 'epg' && (
           <EpgGuideView
-            channels={allChannels}
+            channels={guideChannels}
+            onRequestPrograms={requestEpg}
             programs={epgPrograms}
             alerts={alerts}
             onWatchChannel={handleSelectChannel}
@@ -1462,7 +1920,7 @@ export default function App() {
 
         {section === 'replay' && (
           <ReplayView
-            replays={REPLAY_CATALOG}
+            replays={catalogMode === 'xtream_only' ? [] : REPLAY_CATALOG}
             resumeMap={replayResume}
             onPlayReplay={handlePlayReplay}
           />

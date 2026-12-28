@@ -4,7 +4,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { isPrivateOrReservedIp, validateExternalHttpUrl } from './src/utils/urlSecurity.ts';
-import { buildFallbackLiveScores } from './src/data/worldSportsCatalog.ts';
 import type { LiveMatchScore, SportCategory } from './src/types/iptv.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -342,7 +341,13 @@ async function startServer() {
       }
 
       const authData = (await authRes.json()) as {
-        user_info?: { auth?: number | string; status?: string; exp_date?: string };
+        user_info?: {
+          auth?: number | string;
+          status?: string;
+          exp_date?: string;
+          max_connections?: string | number;
+          active_cons?: string | number;
+        };
       };
       if (!authData?.user_info || Number(authData.user_info.auth) === 0) {
         return res.status(401).json({ error: 'Identifiants Xtream Codes refusés par le serveur.' });
@@ -418,16 +423,16 @@ async function startServer() {
         (Array.isArray(seriesCategories) ? seriesCategories : []).map((c) => [String(c.category_id), c.category_name])
       );
 
-      const normalizedStreams = (Array.isArray(streams) ? streams : []).slice(0, 300).map((s) => ({
+      const normalizedStreams = (Array.isArray(streams) ? streams : []).slice(0, 500).map((s) => ({
         streamId: s.stream_id,
         name: s.name || `Chaîne ${s.stream_id}`,
         icon: s.stream_icon || '',
         epgId: s.epg_channel_id || '',
-        categoryName: categoryMap.get(String(s.category_id || '')) || 'Sport',
+        categoryName: categoryMap.get(String(s.category_id || '')) || 'Général',
         catchupDays: s.tv_archive ? Number(s.tv_archive_duration || 3) : 0,
       }));
 
-      const normalizedVod = (Array.isArray(vodStreams) ? vodStreams : []).slice(0, 120).map((v) => ({
+      const normalizedVod = (Array.isArray(vodStreams) ? vodStreams : []).slice(0, 150).map((v) => ({
         streamId: v.stream_id,
         name: v.name || `Film ${v.stream_id}`,
         icon: v.stream_icon || '',
@@ -436,7 +441,7 @@ async function startServer() {
         containerExtension: v.container_extension || 'mp4',
       }));
 
-      const normalizedSeries = (Array.isArray(seriesList) ? seriesList : []).slice(0, 80).map((s) => ({
+      const normalizedSeries = (Array.isArray(seriesList) ? seriesList : []).slice(0, 100).map((s) => ({
         seriesId: s.series_id,
         name: s.name || `Série ${s.series_id}`,
         cover: s.cover || '',
@@ -449,6 +454,8 @@ async function startServer() {
       res.json({
         serverStatus: authData.user_info.status || 'Active',
         expDate: authData.user_info.exp_date || null,
+        maxConnections: authData.user_info.max_connections ? String(authData.user_info.max_connections) : null,
+        activeCons: authData.user_info.active_cons ? String(authData.user_info.active_cons) : null,
         totalStreams: normalizedStreams.length,
         streams: normalizedStreams,
         vodStreams: normalizedVod,
@@ -535,32 +542,68 @@ async function startServer() {
     }
   });
 
-  // 5. Real-time sports scores (ESPN public APIs + curated fallback if off-hours)
+  // 4c. Real programme guide from the user's Xtream provider (never logs credentials)
+  app.post('/api/xtream/epg', async (req, res) => {
+    const serverUrl = typeof req.body?.serverUrl === 'string' ? req.body.serverUrl.trim() : '';
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const rawIds: unknown[] = Array.isArray(req.body?.streamIds) ? req.body.streamIds : [];
+    const streamIds = rawIds.map(String).filter((id) => /^\d{1,12}$/.test(id)).slice(0, 24);
+
+    if (!serverUrl || !username || !password || streamIds.length === 0) {
+      return res.status(400).json({ error: 'Paramètres du guide Xtream incomplets.' });
+    }
+
+    try {
+      const safeBase = await assertPublicDestination(serverUrl.replace(/\/+$/, ''));
+      const decode = (v: unknown) => (typeof v === 'string' ? Buffer.from(v, 'base64').toString('utf8').trim() : '');
+      const listings: Record<string, Array<{ title: string; description: string; startMs: number; endMs: number }>> = {};
+
+      const loadOne = async (id: string) => {
+        listings[id] = [];
+        try {
+          const url = `${safeBase}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_short_epg&stream_id=${id}&limit=12`;
+          const upstream = await fetch(url, {
+            signal: AbortSignal.timeout(8000),
+            headers: { 'User-Agent': 'StadeTVPro/1.0' },
+          });
+          if (!upstream.ok) return;
+          const data = (await upstream.json()) as { epg_listings?: Array<Record<string, unknown>> };
+          if (!Array.isArray(data?.epg_listings)) return;
+          listings[id] = data.epg_listings.map((e) => ({
+            title: decode(e.title),
+            description: decode(e.description),
+            startMs: Number(e.start_timestamp || 0) * 1000,
+            endMs: Number(e.stop_timestamp || 0) * 1000,
+          }));
+        } catch {
+          // This channel simply has no guide
+        }
+      };
+
+      for (let i = 0; i < streamIds.length; i += 6) {
+        await Promise.all(streamIds.slice(i, i + 6).map(loadOne));
+      }
+      res.json({ listings });
+    } catch {
+      res.status(400).json({ error: 'Guide Xtream indisponible.' });
+    }
+  });
+
+  // 5. Real-time sports scores (ESPN public APIs only, never simulated)
   app.get('/api/live-scores', async (_req, res) => {
     try {
       const liveData = await fetchRealEspnScores();
-      const fallback = buildFallbackLiveScores();
-      // Combine live API results with fallback if ESPN returned fewer than 4 fixtures
-      const hasLiveInApi = liveData.some((m) => m.status === 'live');
-      const combined =
-        liveData.length >= 4 && hasLiveInApi
-          ? liveData
-          : [...liveData.slice(0, 8), ...fallback.filter((f) => !liveData.some((l) => l.homeTeam === f.homeTeam))];
-
       const order = { live: 0, upcoming: 1, finished: 2 };
-      const matches = [...combined].sort((a, b) => order[a.status] - order[b.status]);
+      const matches = [...liveData].sort((a, b) => order[a.status] - order[b.status]);
 
       res.json({
         updatedAt: new Date().toISOString(),
-        source: liveData.length > 0 ? 'direct-api' : 'programme-du-jour',
+        source: 'direct-api',
         matches,
       });
     } catch {
-      res.json({
-        updatedAt: new Date().toISOString(),
-        source: 'programme-du-jour',
-        matches: buildFallbackLiveScores(),
-      });
+      res.status(502).json({ error: 'Scores momentanement indisponibles.' });
     }
   });
 

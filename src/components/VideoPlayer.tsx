@@ -14,6 +14,7 @@ import {
   RotateCw,
   ShieldAlert,
   Star,
+  Timer,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -69,11 +70,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [levels, setLevels] = useState<Array<{ index: number; label: string }>>([]);
   const [activeLevel, setActiveLevel] = useState<number>(-1);
+  const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string }>>([]);
+  const [activeAudioTrack, setActiveAudioTrack] = useState<number>(-1);
+  const [subtitleTracks, setSubtitleTracks] = useState<Array<{ id: number; label: string }>>([]);
+  const [activeSubtitleTrack, setActiveSubtitleTrack] = useState<number>(-1);
+  const [sleepMinutes, setSleepMinutes] = useState<number>(0);
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0);
+  const [sleepPausedNotice, setSleepPausedNotice] = useState<boolean>(false);
   const [playerState, setPlayerState] = useState<'loading' | 'playing' | 'paused' | 'fallback' | 'error'>('loading');
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [usingFallbackStream, setUsingFallbackStream] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
 
   const activeTitle = replayItem ? replayItem.title : channel?.name || 'Sélectionnez une chaîne';
   const activeUrl = replayItem ? replayItem.streamUrl : channel?.streamUrl || '';
@@ -85,7 +94,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setStatusMessage('');
     setLevels([]);
     setActiveLevel(-1);
+    setAudioTracks([]);
+    setActiveAudioTrack(-1);
+    setSubtitleTracks([]);
+    setActiveSubtitleTrack(-1);
     setPlaybackRate(1);
+    setSleepPausedNotice(false);
   }, [activeUrl, replayItem?.id, channel?.id]);
 
   useEffect(() => {
@@ -94,6 +108,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const targetUrl = usingFallbackStream ? fallbackUrl : activeUrl;
     let cancelled = false;
+    let failed = false;
+    let recoveries = 0;
     setPlayerState('loading');
 
     if (hlsRef.current) {
@@ -116,13 +132,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       video
         .play()
         .then(() => {
-          if (!cancelled) {
+          if (!cancelled && !failed) {
             setIsPlaying(true);
             setPlayerState(usingFallbackStream ? 'fallback' : 'playing');
           }
         })
         .catch(() => {
-          if (!cancelled) {
+          if (!cancelled && !failed) {
             setIsPlaying(false);
             setPlayerState('paused');
           }
@@ -135,10 +151,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setUsingFallbackStream(true);
         setStatusMessage('Flux source géo-restreint ou saturé : bascule automatique sur flux secours vérifié.');
       } else {
+        failed = true;
+        setIsPlaying(false);
         setPlayerState('error');
-        setStatusMessage('Impossible de lire ce flux dans le navigateur (restriction réseau ou serveur hors ligne).');
+        setStatusMessage('Chaîne indisponible pour le moment (hors ligne ou bloquée dans votre pays).');
       }
     };
+
+    // No picture after 15 s: report the channel as unavailable instead of a black screen
+    const watchdog = window.setTimeout(() => {
+      if (cancelled || failed || video.readyState >= 2) return;
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      handleStreamFailure();
+    }, 15000);
 
     if (Hls.isSupported() && (targetUrl.includes('.m3u8') || !video.canPlayType('application/vnd.apple.mpegurl'))) {
       const hls = new Hls({
@@ -162,16 +190,43 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         startPlayback();
       });
 
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_event, data) => {
+        if (cancelled) return;
+        const tracks = (data.audioTracks || []).map((t, idx) => ({
+          id: typeof t.id === 'number' ? t.id : idx,
+          label: t.name || t.lang || `Audio ${idx + 1}`,
+        }));
+        setAudioTracks(tracks);
+        setActiveAudioTrack(hls.audioTrack);
+      });
+
+      hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_event, data) => {
+        if (cancelled) return;
+        const subs = (data.subtitleTracks || []).map((t, idx) => ({
+          id: typeof t.id === 'number' ? t.id : idx,
+          label: t.name || t.lang || `ST ${idx + 1}`,
+        }));
+        setSubtitleTracks(subs);
+        setActiveSubtitleTrack(hls.subtitleTrack);
+      });
+
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (
-          data.fatal ||
-          data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
-          data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR
-        ) {
-          hls.destroy();
-          hlsRef.current = null;
-          handleStreamFailure();
+        // hls.js retries transient errors itself; only fatal ones need handling
+        if (!data.fatal || cancelled) return;
+        if (recoveries < 3 && hls.levels.length > 0) {
+          recoveries += 1;
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+            return;
+          }
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            hls.startLoad();
+            return;
+          }
         }
+        hls.destroy();
+        hlsRef.current = null;
+        handleStreamFailure();
       });
     } else {
       video.src = targetUrl;
@@ -181,6 +236,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     return () => {
       cancelled = true;
+      window.clearTimeout(watchdog);
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -190,7 +246,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       video.load();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeUrl, usingFallbackStream, fallbackUrl, replayItem?.id]);
+  }, [activeUrl, retryCount, usingFallbackStream, fallbackUrl, replayItem?.id]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -230,9 +286,64 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  useEffect(() => {
+    if (sleepRemainingSec <= 0) return;
+    const id = window.setInterval(() => {
+      setSleepRemainingSec((prev) => {
+        if (prev <= 1) {
+          if (videoRef.current) {
+            videoRef.current.pause();
+          }
+          setSleepMinutes(0);
+          setSleepPausedNotice(true);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepRemainingSec > 0]);
+
+  useEffect(() => {
+    const onMediaKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (e.key === 'MediaPlayPause') {
+        e.preventDefault();
+        const video = videoRef.current;
+        if (!video) return;
+        if (video.paused) video.play().catch(() => {});
+        else video.pause();
+      }
+    };
+    window.addEventListener('keydown', onMediaKey);
+    return () => window.removeEventListener('keydown', onMediaKey);
+  }, []);
+
+  const handleSleepTimerChange = (minutes: number) => {
+    setSleepMinutes(minutes);
+    setSleepRemainingSec(minutes * 60);
+    setSleepPausedNotice(false);
+  };
+
+  const handleAudioTrackChange = (trackId: number) => {
+    setActiveAudioTrack(trackId);
+    if (hlsRef.current) {
+      hlsRef.current.audioTrack = trackId;
+    }
+  };
+
+  const handleSubtitleTrackChange = (trackId: number) => {
+    setActiveSubtitleTrack(trackId);
+    if (hlsRef.current) {
+      hlsRef.current.subtitleTrack = trackId;
+    }
+  };
+
   const togglePlay = () => {
     const video = videoRef.current;
     if (!video) return;
+    setSleepPausedNotice(false);
     if (video.paused) {
       video.play().catch(() => {});
     } else {
@@ -416,10 +527,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <p className="text-sm text-white/90">{statusMessage}</p>
                 <button
                   type="button"
-                  onClick={() => setUsingFallbackStream((v) => !v)}
+                  onClick={() => setRetryCount((n) => n + 1)}
                   className="px-4 py-2 text-xs font-semibold bg-[#D9381E] hover:bg-[#c23018] text-white transition-colors"
                 >
-                  Basculer sur le flux de secours
+                  Réessayer
                 </button>
               </div>
             ) : (
@@ -533,6 +644,37 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
+              {audioTracks.length > 1 && (
+                <select
+                  aria-label="Piste audio"
+                  value={activeAudioTrack}
+                  onChange={(e) => handleAudioTrackChange(Number(e.target.value))}
+                  className="bg-black/70 border border-white/20 px-2 py-1 text-xs font-mono-num text-white focus:outline-none focus:border-[#D9381E] max-w-[110px]"
+                >
+                  {audioTracks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {subtitleTracks.length > 0 && (
+                <select
+                  aria-label="Sous-titres"
+                  value={activeSubtitleTrack}
+                  onChange={(e) => handleSubtitleTrackChange(Number(e.target.value))}
+                  className="bg-black/70 border border-white/20 px-2 py-1 text-xs font-mono-num text-white focus:outline-none focus:border-[#D9381E] max-w-[100px]"
+                >
+                  <option value={-1}>ST: Off</option>
+                  {subtitleTracks.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               {levels.length > 0 && (
                 <select
                   aria-label="Qualité vidéo"
@@ -548,6 +690,45 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   ))}
                 </select>
               )}
+
+              <div className="hidden sm:inline-flex items-center">
+                <label htmlFor="sleep-timer-select" className="sr-only">
+                  Minuterie de veille
+                </label>
+                <select
+                  id="sleep-timer-select"
+                  aria-label="Minuterie de veille"
+                  value={sleepMinutes}
+                  onChange={(e) => handleSleepTimerChange(Number(e.target.value))}
+                  className={`bg-black/70 border px-2 py-1 text-xs font-mono-num focus:outline-none focus:border-[#D9381E] ${
+                    sleepRemainingSec > 0
+                      ? 'border-[#D9381E] text-[#F04E32]'
+                      : 'border-white/20 text-white/85'
+                  }`}
+                >
+                  <option value={0}>Veille</option>
+                  <option value={15}>
+                    {sleepMinutes === 15 && sleepRemainingSec > 0
+                      ? `Veille ${Math.ceil(sleepRemainingSec / 60)}m`
+                      : '15 min'}
+                  </option>
+                  <option value={30}>
+                    {sleepMinutes === 30 && sleepRemainingSec > 0
+                      ? `Veille ${Math.ceil(sleepRemainingSec / 60)}m`
+                      : '30 min'}
+                  </option>
+                  <option value={60}>
+                    {sleepMinutes === 60 && sleepRemainingSec > 0
+                      ? `Veille ${Math.ceil(sleepRemainingSec / 60)}m`
+                      : '60 min'}
+                  </option>
+                  <option value={90}>
+                    {sleepMinutes === 90 && sleepRemainingSec > 0
+                      ? `Veille ${Math.ceil(sleepRemainingSec / 60)}m`
+                      : '90 min'}
+                  </option>
+                </select>
+              </div>
 
               {replayItem && (
                 <select
@@ -594,6 +775,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Sleep Timer Triggered Notice */}
+      {sleepPausedNotice && (
+        <div className="px-4 py-2 text-xs bg-[#121316] text-white border-b border-[#D9381E] flex items-center justify-between gap-3">
+          <span className="inline-flex items-center gap-2">
+            <Timer className="w-3.5 h-3.5 text-[#D9381E]" />
+            Minuterie de veille terminée : la lecture a été mise en pause.
+          </span>
+          <button
+            type="button"
+            onClick={togglePlay}
+            className="font-semibold text-[#F04E32] hover:underline whitespace-nowrap shrink-0"
+          >
+            Reprendre
+          </button>
+        </div>
+      )}
 
       {/* Fallback Stream Notice */}
       {statusMessage && playerState === 'fallback' && (

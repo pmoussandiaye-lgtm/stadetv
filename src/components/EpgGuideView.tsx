@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Bell, BellRing, Play, RotateCcw } from 'lucide-react';
 import type { EpgProgram, MatchAlert, SportsChannel, TvCategory } from '../types/iptv';
 import { computeProgramMetrics, formatHourMinute } from '../utils/epgEngine';
@@ -6,6 +6,7 @@ import { computeProgramMetrics, formatHourMinute } from '../utils/epgEngine';
 interface EpgGuideViewProps {
   channels: SportsChannel[];
   programs: EpgProgram[];
+  onRequestPrograms: (channels: SportsChannel[]) => void;
   alerts: MatchAlert[];
   onWatchChannel: (channel: SportsChannel) => void;
   onPlayProgramReplay: (program: EpgProgram, channel: SportsChannel) => void;
@@ -26,6 +27,7 @@ const EPG_CATEGORIES: TvCategory[] = [
 export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
   channels,
   programs,
+  onRequestPrograms,
   alerts,
   onWatchChannel,
   onPlayProgramReplay,
@@ -54,6 +56,10 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
     return channels.filter((c) => c.category === categoryFilter).slice(0, 24);
   }, [channels, categoryFilter]);
 
+  useEffect(() => {
+    onRequestPrograms(filteredChannels);
+  }, [filteredChannels, onRequestPrograms]);
+
   const alertTargetIds = useMemo(() => new Set(alerts.map((a) => a.targetId)), [alerts]);
 
   const selectedProgram = useMemo(() => {
@@ -64,7 +70,7 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
     const visibleIds = new Set(filteredChannels.map((c) => c.id));
     const visiblePrograms = programs.filter((p) => visibleIds.has(p.channelId));
     const firstLive = visiblePrograms.find((p) => computeProgramMetrics(p, now).status === 'live');
-    return firstLive || visiblePrograms[0] || programs[0] || null;
+    return firstLive || visiblePrograms[0] || null;
   }, [programs, filteredChannels, selectedProgramId, now]);
 
   const selectedChannel = useMemo(
@@ -74,6 +80,19 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
 
   const selectedMetrics = selectedProgram ? computeProgramMetrics(selectedProgram, now) : null;
   const selectedHasAlert = selectedProgram ? alertTargetIds.has(selectedProgram.id) : false;
+
+  if (channels.length === 0) {
+    return (
+      <div className="p-10 text-center border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316]">
+        <h1 className="font-display text-2xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE]">
+          Guide TV
+        </h1>
+        <p className="mt-2 text-sm text-[#5C5F66] dark:text-[#8E929B]">
+          Connectez votre compte Xtream Codes pour afficher les programmes réels de vos chaînes. Les chaînes gratuites intégrées ne publient pas de guide.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -85,7 +104,7 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
               Guide des Programmes TV (EPG)
             </h1>
             <p className="text-xs sm:text-sm text-[#5C5F66] dark:text-[#8E929B] mt-1">
-              Grille complète multi-catégories : regardez le direct, relancez une émission passée en Replay ou activez un rappel.
+              Programmes réels fournis par votre abonnement Xtream Codes : regardez le direct ou activez un rappel.
             </p>
           </div>
           <span className="text-xs font-mono-num text-[#5C5F66] dark:text-[#8E929B] shrink-0">
@@ -156,7 +175,7 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
                 {selectedMetrics.status === 'live'
                   ? `En cours (${selectedMetrics.remainingMinutes} min restantes)`
                   : selectedMetrics.status === 'past'
-                    ? 'Terminé · Replay disponible'
+                    ? 'Terminé'
                     : 'À venir'}
               </span>
             </div>
@@ -180,7 +199,7 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
               </button>
             )}
 
-            {selectedMetrics.status === 'past' && (
+            {selectedMetrics.status === 'past' && selectedProgram.replayStreamUrl && (
               <button
                 type="button"
                 onClick={() => onPlayProgramReplay(selectedProgram, selectedChannel)}
@@ -272,6 +291,11 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
                       style={{ left: `${nowLinePercent}%` }}
                     />
 
+                    {chProgs.length === 0 && (
+                      <span className="absolute inset-0 flex items-center px-4 text-xs text-[#5C5F66] dark:text-[#8E929B]">
+                        Programme non communiqué
+                      </span>
+                    )}
                     {chProgs.map((prog) => {
                       const pStart = Math.max(windowStartMs, new Date(prog.startIso).getTime());
                       const pEnd = Math.min(windowEndMs, new Date(prog.endIso).getTime());
@@ -315,7 +339,7 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
                             }`}
                           >
                             {formatHourMinute(prog.startIso)} – {formatHourMinute(prog.endIso)}
-                            {metrics.status === 'live' ? ' · Direct' : metrics.status === 'past' ? ' · Replay' : ''}
+                            {metrics.status === 'live' ? ' · Direct' : metrics.status === 'past' ? ' · Terminé' : ''}
                           </div>
                         </button>
                       );

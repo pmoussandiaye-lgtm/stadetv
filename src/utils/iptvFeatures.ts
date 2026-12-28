@@ -1,4 +1,14 @@
-import type { ParentalConfig, ParentalLockTarget, SportsChannel } from '../types/iptv.ts';
+import type {
+  AppSection,
+  AutoLaunchMode,
+  CatalogMode,
+  ParentalConfig,
+  ParentalLockTarget,
+  PlaylistSource,
+  SportsChannel,
+  VodMovieItem,
+  VodSeriesItem,
+} from '../types/iptv.ts';
 
 const PIN_SALT = 'stadetv-pro-parental-v1:';
 
@@ -88,4 +98,143 @@ export function buildXtreamSeriesEpisodeUrl(
   const normalizedBase = /^https?:\/\//i.test(base) ? base : `http://${base}`;
   const ext = (containerExtension || 'mp4').replace(/^\.+/, '');
   return `${normalizedBase}/series/${encodeURIComponent(creds.username)}/${encodeURIComponent(creds.password)}/${encodeURIComponent(String(episodeId))}.${encodeURIComponent(ext)}`;
+}
+
+export function selectCatalogChannels(
+  builtinChannels: SportsChannel[],
+  customChannels: SportsChannel[],
+  sources: PlaylistSource[],
+  mode: CatalogMode,
+  activeXtreamSourceId: string | null
+): SportsChannel[] {
+  if (mode === 'xtream_only') {
+    const xtreamSourceIds = new Set(
+      sources.filter((s) => s.type === 'xtream').map((s) => s.id)
+    );
+    const filtered = customChannels.filter((ch) => {
+      if (activeXtreamSourceId) {
+        return ch.sourceId === activeXtreamSourceId;
+      }
+      return xtreamSourceIds.has(ch.sourceId);
+    });
+    return filtered.map((ch, idx) => ({ ...ch, number: idx + 1 }));
+  }
+
+  return [...customChannels, ...builtinChannels].map((ch, idx) => ({
+    ...ch,
+    number: idx + 1,
+  }));
+}
+
+export function selectCatalogVod(
+  builtinMovies: VodMovieItem[],
+  builtinSeries: VodSeriesItem[],
+  xtreamMovies: VodMovieItem[],
+  xtreamSeries: VodSeriesItem[],
+  mode: CatalogMode,
+  activeXtreamSourceId: string | null
+): { movies: VodMovieItem[]; series: VodSeriesItem[] } {
+  if (mode === 'xtream_only') {
+    const movies = activeXtreamSourceId
+      ? xtreamMovies.filter((m) => m.sourceId === activeXtreamSourceId)
+      : xtreamMovies;
+    const series = activeXtreamSourceId
+      ? xtreamSeries.filter((s) => s.sourceId === activeXtreamSourceId)
+      : xtreamSeries;
+    return { movies, series };
+  }
+  return {
+    movies: [...xtreamMovies, ...builtinMovies],
+    series: [...xtreamSeries, ...builtinSeries],
+  };
+}
+
+export interface XtreamExpirationSummary {
+  label: string;
+  state: 'ok' | 'expiring' | 'expired' | 'unlimited';
+  daysRemaining: number | null;
+}
+
+export function formatXtreamExpiration(
+  expDate: string | number | null | undefined,
+  nowMs = Date.now()
+): XtreamExpirationSummary {
+  if (expDate === null || expDate === undefined || String(expDate).trim() === '' || String(expDate).trim() === '0') {
+    return { label: 'Illimité', state: 'unlimited', daysRemaining: null };
+  }
+  const numeric = Number(expDate);
+  const targetMs = Number.isFinite(numeric)
+    ? numeric > 1e12
+      ? numeric
+      : numeric * 1000
+    : Date.parse(String(expDate));
+
+  if (!Number.isFinite(targetMs)) {
+    return { label: 'Illimité', state: 'unlimited', daysRemaining: null };
+  }
+
+  const formattedDate = new Intl.DateTimeFormat('fr-FR', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(targetMs));
+
+  const diffDays = Math.ceil((targetMs - nowMs) / (1000 * 60 * 60 * 24));
+  if (diffDays < 0) {
+    return { label: `Expiré le ${formattedDate}`, state: 'expired', daysRemaining: diffDays };
+  }
+  if (diffDays <= 7) {
+    return {
+      label: `Expire le ${formattedDate} (${diffDays}j)`,
+      state: 'expiring',
+      daysRemaining: diffDays,
+    };
+  }
+  return { label: `Valide jusqu’au ${formattedDate}`, state: 'ok', daysRemaining: diffDays };
+}
+
+export function extractChannelGroups(channels: Pick<SportsChannel, 'groupTitle'>[]): string[] {
+  const set = new Set<string>();
+  for (const ch of channels) {
+    const trimmed = ch.groupTitle?.trim();
+    if (trimmed) set.add(trimmed);
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
+}
+
+export function resolveInitialWelcomeVisible(
+  autostartParam: boolean,
+  autoLaunchMode: AutoLaunchMode,
+  hasXtreamSource: boolean
+): boolean {
+  if (autostartParam) return false;
+  if (autoLaunchMode === 'all') return false;
+  if (autoLaunchMode === 'xtream_only' && hasXtreamSource) return false;
+  return true;
+}
+
+export type BackNavigationAction =
+  | 'clear_zap'
+  | 'exit_fullscreen'
+  | 'close_modal'
+  | 'exit_replay'
+  | 'go_live'
+  | 'open_welcome'
+  | 'none';
+
+export function computeBackNavigationAction(state: {
+  showWelcomeScreen: boolean;
+  hasZapDigits: boolean;
+  isFullscreen: boolean;
+  hasOpenModal: boolean;
+  hasActiveReplay: boolean;
+  section: AppSection;
+}): BackNavigationAction {
+  if (state.showWelcomeScreen) return 'none';
+  if (state.hasZapDigits) return 'clear_zap';
+  if (state.isFullscreen) return 'exit_fullscreen';
+  if (state.hasOpenModal) return 'close_modal';
+  if (state.hasActiveReplay) return 'exit_replay';
+  if (state.section !== 'live') return 'go_live';
+  return 'open_welcome';
 }

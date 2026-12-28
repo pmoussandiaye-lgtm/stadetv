@@ -42,6 +42,7 @@ export interface SportsChannel {
   catchupDays: number;
   catchupTemplate?: string;
   tvgId?: string;
+  groupTitle?: string;
   sourceId: string;
   sourceName: string;
   status: StreamVerificationStatus;
@@ -171,6 +172,11 @@ export interface PlaylistSource {
   url?: string;
   xtreamServer?: string;
   xtreamUsername?: string;
+  xtreamStatus?: string;
+  xtreamExpDate?: string | null;
+  xtreamMaxConnections?: string | null;
+  xtreamVodCount?: number;
+  xtreamSeriesCount?: number;
   channelCount: number;
   addedAt: string;
   lastSyncAt: string;
@@ -190,6 +196,10 @@ export interface ParentalConfig {
 }
 
 export type ThemeMode = 'auto' | 'dark' | 'light';
+
+export type CatalogMode = 'all' | 'xtream_only';
+
+export type AutoLaunchMode = 'ask' | 'all' | 'xtream_only';
 
 export type AppSection =
   | 'live'
