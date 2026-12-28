@@ -32,13 +32,19 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Configurer Android SDK (préinstallé)
+      - name: Accepter les licences Android SDK
         run: |
-          SDK_BIN="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
-          set +o pipefail
-          yes | "$SDK_BIN" --licenses >/dev/null 2>&1 || true
-          set -o pipefail
-          "$SDK_BIN" "platforms;android-35" "build-tools;35.0.0"
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          mkdir -p "$SDK_DIR/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          SDK_BIN="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_BIN" ]; then
+            set +o pipefail
+            yes | "$SDK_BIN" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
 
       - name: Installer les dépendances
         run: npm install
