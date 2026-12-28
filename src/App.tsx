@@ -807,7 +807,7 @@ export default function App() {
       if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         setZapDigits((prev) => {
-          const next = (prev + e.key).slice(-3);
+          const next = (prev + e.key).slice(-4);
           if (zapTimerRef.current) window.clearTimeout(zapTimerRef.current);
           zapTimerRef.current = window.setTimeout(() => {
             commitNumericZap(next);

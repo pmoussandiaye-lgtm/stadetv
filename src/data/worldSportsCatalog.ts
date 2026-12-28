@@ -3,6 +3,84 @@ import type { ReplayItem, SportsChannel } from '../types/iptv';
 /** No substitute video: an unavailable channel is reported as unavailable. */
 export const RELIABLE_FALLBACK_HLS: string = '';
 
+/** France & Canada : flux officiels des diffuseurs, testés depuis le Canada le 28/12/2026. */
+type OfficialRow = [id: string, name: string, shortCode: string, country: 'France' | 'Canada', category: SportsChannel['category'], quality: SportsChannel['quality'], language: string, streamUrl: string];
+const OFFICIAL_FR_CA_ROWS: OfficialRow[] = [
+  ['euronews-francais-fr', 'Euronews Français', 'EUR', 'France', 'Actualités', '720p', 'Français', 'https://cdn-euronews.akamaized.net/live/eds/euronews-fr/25026/index.m3u8'],
+  ['bfm-tv-fr', 'BFM TV', 'BFM', 'France', 'Actualités', 'HD', 'Français', 'https://live-cdn-stream-euw1.bfmtv.bct.nextradiotv.com/master.m3u8'],
+  ['bfm-business-fr', 'BFM Business', 'BFB', 'France', 'Actualités', 'HD', 'Français', 'https://live-cdn-stream-euw1.bfmb.bct.nextradiotv.com/master.m3u8'],
+  ['bfm-lyon-fr', 'BFM Lyon', 'BLY', 'France', 'Actualités', 'HD', 'Français', 'https://live-cdn-bfmtvlyo-euw1.bfmtv.bct.nextradiotv.com/master.m3u8'],
+  ['bfm-2-fr', 'BFM 2', 'BF2', 'France', 'Actualités', '1080p', 'Français', 'https://d1ib1gsg71oarf.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-scp7wda722jph/BFM2_FR.m3u8'],
+  ['tv5-monde-info-fr', 'TV5 Monde Info', 'T5I', 'France', 'Actualités', '720p', 'Français', 'https://tvf-tvfm.otteravision.com/tvf/tvfm/tvfm_720.m3u8'],
+  ['france-24-english-fr', 'France 24 English', 'F24', 'France', 'Actualités', '720p', 'Anglais', 'https://live.france24.com/hls/live/2037218/F24_EN_HI_HLS/master_2300.m3u8'],
+  ['lequipe-fr', 'L’Équipe', 'EQU', 'France', 'Sport', '1080p', 'Français', 'https://dq37unyetkpcz.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-m04j89j7k5gtp/LEquipe_FR.m3u8'],
+  ['rmc-decouverte-fr', 'RMC Découverte', 'RMD', 'France', 'Documentaires', '1080p', 'Français', 'https://d16zzycxcd0m0r.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-hixvx5kymecr9/RMC_Decouverte_FR.m3u8'],
+  ['rmc-story-fr', 'RMC Story', 'RMS', 'France', 'Divertissement', '1080p', 'Français', 'https://d15aro46bnpfm8.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-fqkqiax1078up/RMC_Story_FR.m3u8'],
+  ['rmc-life-fr', 'RMC Life', 'RML', 'France', 'Divertissement', '1080p', 'Français', 'https://d3dcdjv6dx07iz.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-eaaww2dyp3iih/RMC_Life_FR.m3u8'],
+  ['tv5-monde-chefs-fr', 'TV5 Monde Chefs', 'T5C', 'France', 'Divertissement', '1080p', 'Français', 'https://tvf-tv5ch.otteravision.com/tvf/tv5ch/tv5ch.m3u8'],
+  ['adn-tv-fr', 'ADN TV+', 'ADN', 'France', 'Jeunesse', '720p', 'Français', 'https://d3b73b34o7cvkq.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-gz2sgqzp076kf/adn.m3u8'],
+  ['sony-one-blacklist-vf-fr', 'Sony One Blacklist VF', 'BLK', 'France', 'Cinéma & Séries', '1080p', 'Français', 'https://d1x87j1jmcypab.cloudfront.net/playlist.m3u8'],
+  ['sony-one-favoris-fr', 'Sony One Favoris', 'SOF', 'France', 'Cinéma & Séries', '1080p', 'Français', 'https://d21fkiqbljd83t.cloudfront.net/playlist.m3u8'],
+  ['sony-one-hits-action-fr', 'Sony One Hits Action', 'SOA', 'France', 'Cinéma & Séries', '1080p', 'Français', 'https://d1tvu4639eiqii.cloudfront.net/playlist.m3u8'],
+  ['sony-one-hits-comedie-fr', 'Sony One Hits Comédie', 'SOC', 'France', 'Cinéma & Séries', '1080p', 'Français', 'https://d3nvxupr08boay.cloudfront.net/playlist.m3u8'],
+  ['antenne-reunion-fr', 'Antenne Réunion', 'ANR', 'France', 'Divertissement', '720p', 'Français', 'https://live-antenne-reunion.zeop.tv/live/c3eds/antreunihd/hls_fta/antreunihd.m3u8?location=ZEOP01'],
+  ['tebeo-bretagne-fr', 'Tébéo (Bretagne)', 'TBO', 'France', 'Divertissement', '1080p', 'Français', 'https://tebeo.streamakaci.tv/tebeo/tebeo-multi/playlist.m3u8'],
+  ['tv7-colmar-fr', 'TV7 Colmar', 'TV7', 'France', 'Divertissement', 'HD', 'Français', 'https://tv7.live-kd.com/live/tv7/livestream/playlist.m3u8'],
+  ['vosges-television-fr', 'Vosges Télévision', 'VOS', 'France', 'Divertissement', 'HD', 'Français', 'https://vosgestv.live-kd.com/live/vosgestv/vosgestv/playlist.m3u8'],
+  ['tv3v-fr', 'TV3V', 'T3V', 'France', 'Divertissement', '720p', 'Français', 'https://tv3v.live-kd.com/live/tv3v/livestream/index.m3u8'],
+  ['bip-tv-fr', 'Bip TV', 'BIP', 'France', 'Divertissement', '720p', 'Français', 'https://hls-biptv.archistream.live/hls/master.m3u8'],
+  ['brionnais-tv-fr', 'Brionnais TV', 'BRI', 'France', 'Divertissement', '720p', 'Français', 'https://stream2.mandarine.media/brionnaistv/brionnaistv/playlist.m3u8'],
+  ['alpe-dhuez-tv-fr', 'Alpe d’Huez TV', 'ADH', 'France', 'Divertissement', '1080p', 'Français', 'https://edge13.vedge.infomaniak.com/livecast/ik:adhtv/manifest.m3u8'],
+  ['dbm-tv-fr', 'DBM TV', 'DBM', 'France', 'Musique', '1080p', 'Français', 'https://dbmtv.vedge.infomaniak.com/livecast/dbmtv/playlist.m3u8'],
+  ['generations-tv-fr', 'Générations TV', 'GEN', 'France', 'Musique', '1080p', 'Français', 'https://event.vedge.infomaniak.com/livecast/ik:generation-tv/manifest.m3u8'],
+  ['ici-rdi-ca', 'ICI RDI', 'RDI', 'Canada', 'Actualités', '720p', 'Français', 'https://rcavlive.akamaized.net/hls/live/704026/canrdi/master.m3u8'],
+  ['ici-radio-canada-tele-atlantique-ca', 'ICI Radio-Canada Télé Atlantique', 'ACA', 'Canada', 'Divertissement', '720p', 'Français', 'https://rcavlive.akamaized.net/hls/live/704014/cancbaft/master.m3u8'],
+  ['ici-radio-canada-tele-ca', 'ICI Radio-Canada Télé', 'SRC', 'Canada', 'Divertissement', '1080p', 'Français', 'https://rcavlive-dai.akamaized.net/hls/live/696614/cancbftprem/master.m3u8'],
+  ['lcn-ca', 'LCN', 'LCN', 'Canada', 'Actualités', '720p', 'Français', 'https://tvalive.akamaized.net/hls/live/2014213/tvan01/tvan01.m3u8'],
+  ['savoir-media-ca', 'Savoir Média', 'SAV', 'Canada', 'Documentaires', 'HD', 'Français', 'https://hls.savoir.media/live/stream.m3u8'],
+  ['ici-montreal-ca', 'ICI Montréal', 'ICM', 'Canada', 'Divertissement', '720p', 'Français', 'https://amdici.akamaized.net/hls/live/873426/ICI-Live-Stream/master.m3u8'],
+  ['noovo-cinema-ca', 'Noovo Cinéma', 'NVC', 'Canada', 'Cinéma & Séries', '1080p', 'Français', 'https://dk4ogs46bjxcw.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-xr1ct045l70mz/Noovo_Cinema.m3u8'],
+  ['noovo-comedies-ca', 'Noovo Comédies', 'NCO', 'Canada', 'Cinéma & Séries', '1080p', 'Français', 'https://d2s8iafdyzconc.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-6x2p3ho0vw00a/Noovo_Comedies_Home.m3u8'],
+  ['noovo-telerealites-ca', 'Noovo Téléréalités', 'NTR', 'Canada', 'Divertissement', '1080p', 'Français', 'https://d29qczaufx5vc3.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-dxg2k6h0o2l6i/Noovo_Telerealites.m3u8'],
+  ['cbc-news-explore-ca', 'CBC News Explore', 'CBE', 'Canada', 'Actualités', '1080p', 'Anglais', 'https://amagi-streams.akamaized.net/hls/live/2110962/cbcexplore/master.m3u8'],
+  ['cbc-news-toronto-ca', 'CBC News Toronto', 'CBT', 'Canada', 'Actualités', '1080p', 'Anglais', 'https://amagi-streams.akamaized.net/hls/live/2110961/cbctoronto/master.m3u8'],
+  ['cbc-news-bc-ca', 'CBC News BC', 'CBB', 'Canada', 'Actualités', '1080p', 'Anglais', 'https://amagi-streams.akamaized.net/hls/live/2110960/cbcnewsbc/master.m3u8'],
+  ['citynews-toronto-ca', 'CityNews Toronto', 'CTT', 'Canada', 'Actualités', '720p', 'Anglais', 'https://citynewsregional.akamaized.net/hls/live/1024052/Regional_Live_7/master.m3u8'],
+  ['citynews-vancouver-ca', 'CityNews Vancouver', 'CTV', 'Canada', 'Actualités', '720p', 'Anglais', 'https://citynewsregional.akamaized.net/hls/live/1024054/Regional_Live_9/master.m3u8'],
+  ['cfjc-kamloops-ca', 'CFJC Kamloops', 'CFJ', 'Canada', 'Actualités', 'HD', 'Anglais', 'https://videostream.jpbgdigital.com/CFJCTV.m3u8'],
+  ['tsn-the-ocho-ca', 'TSN The Ocho', 'TSN', 'Canada', 'Sport', '1080p', 'Anglais', 'https://d3pnbvng3bx2nj.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-rds8g35qfqrnv/TSN_The_Ocho.m3u8'],
+  ['olympic-channel-ca', 'Olympic Channel', 'OLY', 'Canada', 'Sport', '1080p', 'Anglais', 'https://ocshls-2-olympicchannel.akamaized.net/ocshls/OCTV_1.m3u8'],
+  ['cbc-comedy-ca', 'CBC Comedy', 'CBH', 'Canada', 'Cinéma & Séries', '1080p', 'Anglais', 'https://amagi-streams.akamaized.net/hls/live/2110963/cbccomedy/master.m3u8'],
+  ['cbc-heartland-ca', 'CBC Heartland', 'HRT', 'Canada', 'Cinéma & Séries', '1080p', 'Anglais', 'https://amagi-streams.akamaized.net/hls/live/2113391/cbcheartland/master.m3u8'],
+  ['cbc-murdoch-mysteries-ca', 'CBC Murdoch Mysteries', 'MUR', 'Canada', 'Cinéma & Séries', '1080p', 'Anglais', 'https://amagi-streams.akamaized.net/hls/live/2113390/cbcmurdoch/master.m3u8'],
+  ['schitts-creek-ca', 'Schitt’s Creek', 'SCH', 'Canada', 'Cinéma & Séries', '1080p', 'Anglais', 'https://amagi-streams.akamaized.net/hls/live/2120484/schittscreek/master.m3u8'],
+  ['cbc-kids-ca', 'CBC Kids', 'CBK', 'Canada', 'Jeunesse', '1080p', 'Anglais', 'https://amagi-streams.akamaized.net/hls/live/2120483/cbckids/master.m3u8'],
+  ['knowledge-network-ca', 'Knowledge Network', 'KNW', 'Canada', 'Documentaires', '720p', 'Anglais', 'https://d1wal6k3d7ssin.cloudfront.net/out/v1/ea91db0906c847a4931b46a9ec36e77b/index.m3u8'],
+  ['uvagut-tv-ca', 'Uvagut TV', 'UVA', 'Canada', 'Divertissement', '1080p', 'Inuktitut', 'https://hls.uvagut.tv/hls/uvagut/playlist.m3u8'],
+];
+const OFFICIAL_FR_CA_CHANNELS: SportsChannel[] = OFFICIAL_FR_CA_ROWS.map(
+  ([id, name, shortCode, country, category, quality, language, streamUrl], idx) => ({
+    id,
+    number: 104 + idx,
+    name,
+    shortCode,
+    country,
+    countryCode: country === 'France' ? 'FR' : 'CA',
+    category,
+    sport: category === 'Sport' ? 'Multisports' : undefined,
+    streamUrl,
+    backdropKey: 'football',
+    quality,
+    language,
+    isFreePublic: true,
+    catchupDays: 0,
+    sourceId: 'builtin',
+    sourceName: 'Catalogue Mondial Vérifié',
+    status: 'verified',
+    description: `${name} : diffusion officielle gratuite (${country}).`,
+  })
+);
+
 /**
  * 100% live-verified public free-to-air & FAST channels worldwide (HTTP 200,
  * valid #EXTM3U master & child playlists, CORS-enabled for browser playback),
@@ -2319,6 +2397,7 @@ export const WORLD_FREE_SPORTS_CHANNELS: SportsChannel[] = [
     latencyMs: 382,
     description: 'Météo et actualités en direct de Tokyo 24h/24.',
   },
+  ...OFFICIAL_FR_CA_CHANNELS,
 ];
 
 /** No simulated replays: this list only holds real recordings. */
