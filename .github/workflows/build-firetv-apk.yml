@@ -83,7 +83,13 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
+          export ANDROID_USER_HOME="$HOME/.android"
           ./gradlew assembleDebug --no-daemon
+          ATTENDU=$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey 2>/dev/null | sha256sum | cut -d' ' -f1)
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          OBTENU=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -m1 'SHA-256' | awk '{print $NF}')
+          echo "Signature attendue : $ATTENDU / obtenue : $OBTENU"
+          test "$ATTENDU" = "$OBTENU"
 
       - name: Préparer l’APK final
         run: |
