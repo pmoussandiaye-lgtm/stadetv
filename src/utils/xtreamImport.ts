@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { PlaylistSource, SportsChannel, VodMovieItem, VodSeriesItem } from '../types/iptv';
 import {
   buildXtreamLiveStreamUrl,
@@ -5,10 +6,168 @@ import {
   classifySport,
   classifyTvCategory,
   makeShortCode,
+  normalizeXtreamBaseUrl,
   pickBackdropKey,
 } from './m3uParser';
 import { buildXtreamVodStreamUrl } from './iptvFeatures';
 import { sanitizeSafeMediaUrl } from './urlSecurity';
+
+/** True inside the Fire TV / Android app, where requests can leave from the user's own network. */
+export function isNativeApp(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('CapacitorHttp');
+}
+
+type XtreamAction = 'connect' | 'series-info' | 'epg';
+type XtreamRequestBody = {
+  serverUrl: string;
+  username: string;
+  password: string;
+  seriesId?: number;
+  streamIds?: string[];
+};
+type Row = Record<string, any>;
+
+/** Same answers as the /api/xtream routes, fetched directly from the provider. */
+export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody): Promise<any> {
+  const url = `${normalizeXtreamBaseUrl(body.serverUrl)}/player_api.php`;
+  const call = async (params: Record<string, string> = {}): Promise<any> => {
+    const res = await CapacitorHttp.get({
+      url,
+      params: { username: body.username.trim(), password: body.password, ...params },
+      responseType: 'json',
+      connectTimeout: 12000,
+      readTimeout: 45000,
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`Votre fournisseur refuse ce code (HTTP ${res.status}). Vérifiez l’identifiant, le mot de passe et l’abonnement.`);
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Le serveur Xtream a répondu par une erreur (HTTP ${res.status}).`);
+    }
+    return typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+  };
+  const rows = async (params: Record<string, string>): Promise<Row[]> => {
+    const data = await call(params).catch(() => []);
+    return Array.isArray(data) ? data : [];
+  };
+
+  if (action === 'series-info') {
+    const data = await call({ action: 'get_series_info', series_id: String(body.seriesId) });
+    const episodes = Object.entries((data?.episodes || {}) as Record<string, Row[]>).flatMap(([season, eps]) =>
+      (Array.isArray(eps) ? eps : []).map((ep) => ({
+        id: String(ep.id),
+        seasonNumber: Number.parseInt(season, 10) || 1,
+        episodeNumber: Number(ep.episode_num || 1),
+        title: ep.title || `Épisode ${ep.episode_num || 1}`,
+        durationMinutes: ep.info?.duration_secs ? Math.max(1, Math.round(ep.info.duration_secs / 60)) : 45,
+        containerExtension: ep.container_extension || 'mp4',
+        synopsis: ep.info?.plot || undefined,
+      }))
+    );
+    return { episodes: episodes.slice(0, 300) };
+  }
+
+  if (action === 'epg') {
+    const decode = (v: unknown) =>
+      typeof v === 'string'
+        ? new TextDecoder().decode(Uint8Array.from(atob(v), (c) => c.charCodeAt(0))).trim()
+        : '';
+    const listings: Record<string, Row[]> = {};
+    const ids = (body.streamIds || []).slice(0, 24);
+    for (let i = 0; i < ids.length; i += 4) {
+      await Promise.all(
+        ids.slice(i, i + 4).map(async (id) => {
+          listings[id] = [];
+          try {
+            const data = await call({ action: 'get_short_epg', stream_id: id, limit: '12' });
+            listings[id] = ((data?.epg_listings || []) as Row[]).map((e) => ({
+              title: decode(e.title),
+              description: decode(e.description),
+              startMs: Number(e.start_timestamp || 0) * 1000,
+              endMs: Number(e.stop_timestamp || 0) * 1000,
+            }));
+          } catch {
+            // This channel simply has no guide
+          }
+        })
+      );
+    }
+    return { listings };
+  }
+
+  const auth = await call();
+  if (!auth?.user_info || Number(auth.user_info.auth) === 0) {
+    throw new Error('Identifiants Xtream Codes refusés par le serveur.');
+  }
+  // Films and series are read one category at a time: full libraries are too heavy for a Fire TV
+  const byCategory = async (catAction: string, listAction: string, max: number) => {
+    const cats = await rows({ action: catAction });
+    const out: Row[] = [];
+    for (const cat of cats.slice(0, 12)) {
+      if (out.length >= max) break;
+      const list = await rows({ action: listAction, category_id: String(cat.category_id) });
+      out.push(...list.map((r) => ({ ...r, categoryName: cat.category_name })));
+    }
+    return out.slice(0, max);
+  };
+  const liveCats = new Map(
+    (await rows({ action: 'get_live_categories' })).map((c) => [String(c.category_id), c.category_name])
+  );
+  const live = await rows({ action: 'get_live_streams' });
+  const vod = await byCategory('get_vod_categories', 'get_vod_streams', 150);
+  const series = await byCategory('get_series_categories', 'get_series', 100);
+
+  return {
+    serverStatus: auth.user_info.status || 'Active',
+    expDate: auth.user_info.exp_date || null,
+    maxConnections: auth.user_info.max_connections ? String(auth.user_info.max_connections) : null,
+    streams: live.slice(0, 1500).map((s) => ({
+      streamId: s.stream_id,
+      name: s.name || `Chaîne ${s.stream_id}`,
+      icon: s.stream_icon || '',
+      epgId: s.epg_channel_id || '',
+      categoryName: liveCats.get(String(s.category_id || '')) || 'Général',
+      catchupDays: s.tv_archive ? Number(s.tv_archive_duration || 3) : 0,
+    })),
+    vodStreams: vod.map((v) => ({
+      streamId: v.stream_id,
+      name: v.name || `Film ${v.stream_id}`,
+      icon: v.stream_icon || '',
+      rating: v.rating ? String(v.rating) : '',
+      categoryName: v.categoryName || 'Films VOD',
+      containerExtension: v.container_extension || 'mp4',
+    })),
+    series: series.map((s) => ({
+      seriesId: s.series_id,
+      name: s.name || `Série ${s.series_id}`,
+      cover: s.cover || '',
+      plot: s.plot || '',
+      rating: s.rating ? String(s.rating) : '',
+      releaseDate: s.releaseDate || '',
+      categoryName: s.categoryName || 'Séries VOD',
+    })),
+  };
+}
+
+/** Direct to the provider in the Fire TV / Android app, through the web server in a browser. */
+export async function xtreamRequest(action: XtreamAction, body: XtreamRequestBody): Promise<any> {
+  if (isNativeApp()) return xtreamDirect(action, body);
+  const res = await fetch(action === 'connect' ? '/api/xtream' : `/api/xtream/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    const message = String(data.error || 'Connexion Xtream Codes refusée.');
+    throw new Error(
+      message.includes('HTTP 403')
+        ? 'Votre fournisseur bloque la version web de Xalam Pro. Utilisez l’application Fire TV / Android, qui s’y connecte directement.'
+        : message
+    );
+  }
+  return data;
+}
 
 export interface XtreamVodImportPayload {
   sourceId: string;
@@ -40,19 +199,7 @@ export async function connectXtreamAccount(input: XtreamConnectInput): Promise<X
     throw new Error('Tous les champs Xtream Codes (Serveur, Identifiant, Mot de passe) sont requis.');
   }
 
-  const res = await fetch('/api/xtream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      serverUrl,
-      username,
-      password,
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Connexion Xtream Codes refusée.');
-  }
+  const data = await xtreamRequest('connect', { serverUrl, username, password });
 
   const sourceId = input.existingSourceId || `xtream-${Date.now()}`;
   const label = input.name?.trim() || `Xtream (${username})`;

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { SportsChannel } from '../types/iptv';
 import { SPORT_BACKDROPS } from '../data/mediaAssets';
+import { isNativeApp } from '../utils/xtreamImport';
 
 interface MultiViewPlayerProps {
   channels: SportsChannel[];
@@ -80,7 +81,8 @@ const MultiViewTile: React.FC<TileProps> = ({
       setFailed(true);
     };
 
-    if (Hls.isSupported() && (streamUrl.includes('.m3u8') || !video.canPlayType('application/vnd.apple.mpegurl'))) {
+    const androidDirect = isNativeApp() && streamUrl.startsWith('http://');
+    if (!androidDirect && Hls.isSupported() && (streamUrl.includes('.m3u8') || !video.canPlayType('application/vnd.apple.mpegurl'))) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: true,

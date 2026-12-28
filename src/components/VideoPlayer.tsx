@@ -22,6 +22,7 @@ import type { EpgProgram, ReplayItem, SportsChannel } from '../types/iptv';
 import { SPORT_BACKDROPS } from '../data/mediaAssets';
 import { RELIABLE_FALLBACK_HLS } from '../data/worldSportsCatalog';
 import { computeProgramMetrics, formatHourMinute } from '../utils/epgEngine';
+import { isNativeApp } from '../utils/xtreamImport';
 
 interface VideoPlayerProps {
   channel: SportsChannel | null;
@@ -168,7 +169,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       handleStreamFailure();
     }, 15000);
 
-    if (Hls.isSupported() && (targetUrl.includes('.m3u8') || !video.canPlayType('application/vnd.apple.mpegurl'))) {
+    const startNative = (onFail: () => void) => {
+      video.src = targetUrl;
+      video.onloadedmetadata = startPlayback;
+      video.onerror = onFail;
+    };
+
+    const startHls = () => {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: !replayItem,
@@ -228,15 +235,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         hlsRef.current = null;
         handleStreamFailure();
       });
+    };
+
+    const isVideoFile = /\.(mp4|mkv|mov|webm|avi)(\?|$)/i.test(targetUrl);
+    if (isVideoFile || !Hls.isSupported()) {
+      startNative(handleStreamFailure);
+    } else if (isNativeApp() && targetUrl.startsWith('http://')) {
+      // Provider streams often lack CORS headers: the Android player does not need them
+      startNative(() => {
+        if (cancelled || failed) return;
+        video.onerror = null;
+        video.onloadedmetadata = null;
+        video.removeAttribute('src');
+        startHls();
+      });
+    } else if (targetUrl.includes('.m3u8') || !video.canPlayType('application/vnd.apple.mpegurl')) {
+      startHls();
     } else {
-      video.src = targetUrl;
-      video.onloadedmetadata = startPlayback;
-      video.onerror = handleStreamFailure;
+      startNative(handleStreamFailure);
     }
 
     return () => {
       cancelled = true;
       window.clearTimeout(watchdog);
+      video.onerror = null;
+      video.onloadedmetadata = null;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;

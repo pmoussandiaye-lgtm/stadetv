@@ -1,4 +1,5 @@
 import type { EpgProgram, SportsChannel } from '../types/iptv';
+import { xtreamRequest } from './xtreamImport';
 
 export interface EpgTimelineMetrics {
   status: 'past' | 'live' | 'upcoming';
@@ -104,18 +105,12 @@ export async function loadXtreamEpg(channels: SportsChannel[]): Promise<Record<s
 
   const result: Record<string, EpgProgram[]> = {};
   for (const { ref, items } of groups.values()) {
-    const res = await fetch('/api/xtream/epg', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        serverUrl: ref.serverUrl,
-        username: ref.username,
-        password: ref.password,
-        streamIds: items.map((i) => i.streamId),
-      }),
-    });
-    if (!res.ok) throw new Error('Guide TV indisponible.');
-    const data = (await res.json()) as { listings?: Record<string, XtreamEpgListing[]> };
+    const data = (await xtreamRequest('epg', {
+      serverUrl: ref.serverUrl,
+      username: ref.username,
+      password: ref.password,
+      streamIds: items.map((i) => i.streamId),
+    })) as { listings?: Record<string, XtreamEpgListing[]> };
     for (const { ch, streamId } of items) {
       result[ch.id] = mapXtreamListings(ch, data.listings?.[streamId] || []);
     }

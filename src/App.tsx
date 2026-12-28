@@ -62,7 +62,7 @@ import {
   selectCatalogChannels,
   selectCatalogVod,
 } from './utils/iptvFeatures';
-import { connectXtreamAccount } from './utils/xtreamImport';
+import { connectXtreamAccount, isNativeApp, xtreamRequest } from './utils/xtreamImport';
 import { auth, signInWithGoogle, signOutUser } from './firebase';
 import {
   deletePlaylistSourceMetadata,
@@ -860,6 +860,9 @@ export default function App() {
       }
     };
 
+    // The web server cannot judge a provider that only accepts the user's own network
+    if (isNativeApp() && channel.sourceId.startsWith('xtream-')) return;
+
     updateStatus('checking');
     try {
       const res = await fetch('/api/verify-stream', {
@@ -1131,18 +1134,13 @@ export default function App() {
     if (!creds) return [];
 
     try {
-      const res = await fetch('/api/xtream/series-info', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          serverUrl: creds.serverUrl,
-          username: creds.username,
-          password: creds.password,
-          seriesId: seriesItem.seriesId,
-        }),
+      const data = await xtreamRequest('series-info', {
+        serverUrl: creds.serverUrl,
+        username: creds.username,
+        password: creds.password,
+        seriesId: seriesItem.seriesId,
       });
-      const data = await res.json();
-      if (!res.ok || !Array.isArray(data.episodes)) return [];
+      if (!Array.isArray(data.episodes)) return [];
       return data.episodes.map(
         (ep: {
           id: string;
