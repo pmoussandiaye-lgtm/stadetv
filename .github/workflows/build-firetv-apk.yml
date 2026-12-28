@@ -16,6 +16,8 @@ jobs:
   build-apk:
     name: Compiler StadeTV Pro APK (Fire TV & Android)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Récupérer le dépôt
@@ -80,14 +82,28 @@ jobs:
           path: release-apk/StadeTV-Pro-FireTV.apk
           retention-days: 30
 
+      - name: Publier l’APK en lien direct permanent (GitHub Release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest release-apk/StadeTV-Pro-FireTV.apk --clobber
+          else
+            gh release create latest release-apk/StadeTV-Pro-FireTV.apk \
+              --latest \
+              --title "StadeTV Pro — Fire TV & Android APK" \
+              --notes "Téléchargement direct pour Downloader (Amazon Fire TV) et Android."
+          fi
+
       - name: Résumé d’installation Fire TV
         run: |
+          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/StadeTV-Pro-FireTV.apk"
           {
             echo "### StadeTV Pro — APK Fire TV & Android prêt"
             echo ""
-            echo "1. Téléchargez l'artefact **StadeTV-Pro-FireTV-APK** ci-dessous et décompressez-le pour obtenir \`StadeTV-Pro-FireTV.apk\`."
-            echo "2. Sur votre **Fire TV**, activez **Paramètres → Ma Fire TV → Options pour les développeurs → Installer des applications inconnues** pour **Downloader**."
-            echo "3. Transférez ou ouvrez l'APK via **Downloader** (ou *Send Files to TV*) puis cliquez sur **Installer**."
+            echo "**Lien direct pour Downloader (Fire TV) :**"
+            echo "\`${DIRECT_URL}\`"
             echo ""
-            echo "> Astuce : pour que le proxy de flux et l'import M3U/Xtream fonctionnent aussi depuis l'APK, relancez ce workflow via **Run workflow** en collant l'URL publique publiée de votre app dans le champ \`server_url\` (ou enregistrez la variable de dépôt \`STADETV_SERVER_URL\`)."
+            echo "1. Sur votre **Fire TV**, activez **Paramètres → Ma Fire TV → Options pour les développeurs → Installer des applications inconnues** pour **Downloader**."
+            echo "2. Ouvrez **Downloader**, saisissez le lien direct ci-dessus, puis cliquez sur **Installer**."
           } >> "$GITHUB_STEP_SUMMARY"
