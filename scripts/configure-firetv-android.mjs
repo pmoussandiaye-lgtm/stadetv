@@ -154,7 +154,7 @@ public class MainActivity extends BridgeActivity {
                 webView.evaluateJavascript(
                     "(function(){ if (window.__STADETV_HANDLE_BACK__) { return window.__STADETV_HANDLE_BACK__() ? '1' : '0'; } return '0'; })()",
                     value -> {
-                        if (!"\"1\"".equals(value) && !"1".equals(value)) {
+                        if (value == null || !value.contains("1")) {
                             runOnUiThread(MainActivity.super::onBackPressed);
                         }
                     }
