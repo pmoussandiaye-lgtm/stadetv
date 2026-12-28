@@ -1231,7 +1231,7 @@ export default function App() {
     if (liveMatch) {
       fireToastAlert(
         `Match en direct : ${liveMatch.homeTeam} ${liveMatch.homeScore} - ${liveMatch.awayScore} ${liveMatch.awayTeam}`,
-        `${liveMatch.league} (${liveMatch.clock}) sur ${liveMatch.channelName || 'StadeTV Pro'}`,
+        `${liveMatch.league} (${liveMatch.clock}) sur ${liveMatch.channelName || 'Xalam Pro'}`,
         liveMatch.channelId
       );
     }
@@ -1345,7 +1345,7 @@ export default function App() {
             }}
             className="font-display text-2xl font-bold uppercase tracking-wider text-[#121316] dark:text-[#F3F2EE] whitespace-nowrap shrink-0 flex items-baseline gap-1"
           >
-            <span>StadeTV</span>
+            <span>Xalam</span>
             <span className="text-[#D9381E]">Pro</span>
           </a>
 

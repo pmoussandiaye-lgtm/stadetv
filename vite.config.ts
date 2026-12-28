@@ -15,8 +15,8 @@ export default defineConfig(() => {
         includeAssets: ['apple-touch-icon.png', 'icon.svg', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'StadeTV Pro — TV en Direct, Sport & VOD',
-          short_name: 'StadeTV',
+          name: 'Xalam Pro — TV en Direct, Sport & VOD',
+          short_name: 'Xalam',
           description: 'Lecteur IPTV multi-écrans avec chaînes vérifiées, Mosaïque, VOD Films & Séries, EPG, Replay, scores en direct et synchronisation Cloud.',
           theme_color: '#08090B',
           background_color: '#08090B',

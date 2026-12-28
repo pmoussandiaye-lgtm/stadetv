@@ -107,7 +107,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       <header className="h-14 border-b border-[#DDDCD5] dark:border-[#22252A] bg-white/95 dark:bg-[#08090B]/95">
         <div className="h-full max-w-5xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-4">
           <span className="font-display text-2xl font-bold uppercase tracking-wider text-[#121316] dark:text-[#F3F2EE] whitespace-nowrap shrink-0 flex items-baseline gap-1">
-            <span>StadeTV</span>
+            <span>Xalam</span>
             <span className="text-[#D9381E]">Pro</span>
           </span>
 
@@ -154,7 +154,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             Na ga def !
           </h1>
           <p className="mt-2.5 text-sm sm:text-base text-[#5C5F66] dark:text-[#A4A8B1] leading-relaxed">
-            Choisissez comment ouvrir StadeTV Pro : avec les chaînes intégrées de l’application ou uniquement votre code Xtream Codes.
+            Choisissez comment ouvrir Xalam Pro : avec les chaînes intégrées de l’application ou uniquement votre code Xtream Codes.
           </p>
         </div>
 

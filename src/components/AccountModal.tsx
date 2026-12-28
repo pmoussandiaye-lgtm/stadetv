@@ -117,7 +117,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 )}
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-[#121316] dark:text-[#F3F2EE] truncate">
-                    {user.displayName || 'Utilisateur StadeTV Pro'}
+                    {user.displayName || 'Utilisateur Xalam Pro'}
                   </p>
                   <p className="text-xs text-[#5C5F66] dark:text-[#8E929B] truncate">{user.email}</p>
                 </div>

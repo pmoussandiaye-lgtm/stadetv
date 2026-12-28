@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 const rootDir = process.cwd();
 const androidDir = path.join(rootDir, 'android');
@@ -60,13 +61,67 @@ if (!manifest.includes('android.intent.category.LEANBACK_LAUNCHER')) {
 fs.writeFileSync(manifestPath, manifest, 'utf8');
 console.log('✓ AndroidManifest.xml configuré pour Fire TV / Android TV (Leanback + Cleartext).');
 
-// 2. Copy Fire TV 320x180 banner & StadeTV Pro launcher icons
-const tvBannerSrc = path.join(rootDir, 'public', 'tv-banner.png');
-if (fs.existsSync(tvBannerSrc)) {
+// 2a. Fire TV banner (320x180) drawn here so the app name stays editable as text
+function buildTvBannerPng() {
+  const W = 320, H = 180;
+  const px = Buffer.alloc((W * 3 + 1) * H);
+  const rect = (x, y, w, h, c) => {
+    for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) px.set(c, j * (W * 3 + 1) + 1 + i * 3);
+  };
+  const FONT = {
+    X: [17, 17, 10, 4, 10, 17, 17], A: [14, 17, 17, 31, 17, 17, 17], L: [16, 16, 16, 16, 16, 16, 31],
+    M: [17, 27, 21, 21, 17, 17, 17], P: [30, 17, 17, 30, 16, 16, 16], R: [30, 17, 17, 30, 20, 18, 17],
+    O: [14, 17, 17, 17, 17, 17, 14],
+  };
+  const text = (str, x, y, s, c) =>
+    [...str].forEach((ch, k) =>
+      FONT[ch].forEach((row, j) => {
+        for (let i = 0; i < 5; i++) if (row & (16 >> i)) rect(x + (k * 6 + i) * s, y + j * s, s, s, c);
+      })
+    );
+  const RED = [217, 56, 30], WHITE = [243, 242, 238];
+  rect(0, 0, W, H, [10, 12, 15]);
+  rect(0, 0, 8, H, RED);
+  rect(32, 52, 76, 76, RED);
+  for (let i = 0; i < 32; i++) rect(56 + i, 71 + Math.floor(i * 0.6), 1, 38 - 2 * Math.floor(i * 0.6), WHITE);
+  text('XALAM', 130, 52, 6, WHITE);
+  text('PRO', 130, 104, 4, RED);
+
+  const crc = (buf) => {
+    let c = ~0;
+    for (const b of buf) {
+      c ^= b;
+      for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1;
+    }
+    return ~c >>> 0;
+  };
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(W, 0);
+  head.writeUInt32BE(H, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', head),
+    chunk('IDAT', zlib.deflateSync(px)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+// 2. Copy Fire TV 320x180 banner & Xalam Pro launcher icons
+{
+  const tvBanner = buildTvBannerPng();
   for (const folder of ['drawable', 'drawable-xhdpi']) {
     const destDir = path.join(appMainDir, 'res', folder);
     fs.mkdirSync(destDir, { recursive: true });
-    fs.copyFileSync(tvBannerSrc, path.join(destDir, 'tv_banner.png'));
+    fs.writeFileSync(path.join(destDir, 'tv_banner.png'), tvBanner);
   }
   console.log('✓ Bannière Fire TV (320×180) copiée dans res/drawable/tv_banner.png.');
 }
@@ -90,7 +145,7 @@ if (fs.existsSync(icon512Src)) {
       fs.copyFileSync(target.src, path.join(destDir, 'ic_launcher_foreground.png'));
     }
   }
-  console.log('✓ Icônes StadeTV Pro copiées dans res/mipmap-*.');
+  console.log('✓ Icônes Xalam Pro copiées dans res/mipmap-*.');
 }
 
 // 3. Patch MainActivity.java for Fire TV smooth IPTV autoplay + mixed content + remote focus

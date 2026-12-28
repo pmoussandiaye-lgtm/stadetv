@@ -201,7 +201,7 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'StadeTV Pro' });
+    res.json({ ok: true, service: 'Xalam Pro' });
   });
 
   // 1. Verify stream health & latency (real HTTP check)
@@ -641,7 +641,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`StadeTV Pro server running at http://0.0.0.0:${PORT}`);
+    console.log(`Xalam Pro server running at http://0.0.0.0:${PORT}`);
   });
 }
 

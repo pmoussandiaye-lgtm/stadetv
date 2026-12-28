@@ -1,4 +1,4 @@
-# Installer StadeTV Pro sur Amazon Fire TV (APK automatique via GitHub)
+# Installer Xalam Pro sur Amazon Fire TV (APK automatique via GitHub)
 
 Ce projet inclut la configuration **Capacitor Android TV / Fire TV** (`capacitor.config.json`, `scripts/configure-firetv-android.mjs`, `public/tv-banner.png`) et un workflow **GitHub Actions** (`.github/workflows/build-firetv-apk.yml`) qui compile automatiquement un fichier `.apk` prêt à installer.
 
@@ -19,4 +19,4 @@ Pour que le serveur proxy (`/api/proxy`, import M3U et Xtream Codes) fonctionne 
 1. Sur la Fire TV, ouvrez **Paramètres → Ma Fire TV → Options pour les développeurs** *(si le menu n’apparaît pas, cliquez 7 fois sur le nom de votre appareil dans « À propos »)*.
 2. Activez **Installer des applications inconnues** pour l’application **Downloader** (gratuite sur l’Appstore Amazon) ou **Send Files to TV**.
 3. Transférez `StadeTV-Pro-FireTV.apk` sur la Fire TV et sélectionnez **Installer**.
-4. **StadeTV Pro** apparaît directement dans vos applications Fire TV avec sa bannière dédiée, la lecture vidéo automatique, l’écran maintenu allumé et le mode TV activé automatiquement.
+4. **Xalam Pro** apparaît directement dans vos applications Fire TV avec sa bannière dédiée, la lecture vidéo automatique, l’écran maintenu allumé et le mode TV activé automatiquement.

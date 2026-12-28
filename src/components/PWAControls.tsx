@@ -21,7 +21,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
       <button
         type="button"
         onClick={handleClick}
-        title="Installer StadeTV Pro comme application"
+        title="Installer Xalam Pro comme application"
         className={`border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] text-[#121316] dark:text-[#E5E7EB] hover:border-[#D9381E] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
           compact ? 'px-2.5 h-8 text-[11px] font-medium' : 'px-2.5 h-7 text-[11px] font-medium'
         }`}
@@ -34,7 +34,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Installer l’application StadeTV Pro"
+          aria-label="Installer l’application Xalam Pro"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
           onClick={(e) => {
             if (e.target === e.currentTarget) setShowInstructions(false);
@@ -43,7 +43,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
           <div className="w-full max-w-md bg-white dark:bg-[#111316] border border-[#DDDCD5] dark:border-[#2A2D34] p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between gap-2 border-b border-[#ECEAE3] dark:border-[#1E2127] pb-3">
               <h3 className="font-display text-xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE]">
-                Installer StadeTV Pro (PWA)
+                Installer Xalam Pro (PWA)
               </h3>
               <button
                 type="button"
@@ -66,7 +66,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
             ) : (
               <div className="text-xs text-[#5C5F66] dark:text-[#9699A0] space-y-2 leading-relaxed">
                 <p>
-                  StadeTV Pro est une application web progressive installable (mode plein écran sans barre d’adresse) :
+                  Xalam Pro est une application web progressive installable (mode plein écran sans barre d’adresse) :
                 </p>
                 <p>
                   • Sur <strong>Android / Chrome / Edge</strong> : ouvrez le menu du navigateur (⋮) puis choisissez <strong>Installer l’application</strong> ou <strong>Ajouter à l’écran d’accueil</strong>.

@@ -1,5 +1,5 @@
 {
-  "name": "StadeTV Pro",
+  "name": "Xalam Pro",
   "description": "Lecteur IPTV Sport multi-écrans (Smart TV, Mobile, PC) avec flux vérifiés par pays et par sport, M3U, Xtream Codes, guide EPG, Replay et scores en direct.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

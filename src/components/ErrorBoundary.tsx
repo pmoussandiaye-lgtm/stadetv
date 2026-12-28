@@ -30,7 +30,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: Error): void {
-    console.error('StadeTV Pro ErrorBoundary:', error);
+    console.error('Xalam Pro ErrorBoundary:', error);
   }
 
   render() {
