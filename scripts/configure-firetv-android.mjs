@@ -1,0 +1,151 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+const rootDir = process.cwd();
+const androidDir = path.join(rootDir, 'android');
+const appMainDir = path.join(androidDir, 'app', 'src', 'main');
+const manifestPath = path.join(appMainDir, 'AndroidManifest.xml');
+
+// 0. If STADETV_SERVER_URL is set (e.g., published AI Studio / Cloud Run URL), point Capacitor to it
+const remoteServerUrl = process.env.STADETV_SERVER_URL?.trim();
+if (remoteServerUrl) {
+  const capConfigPath = path.join(rootDir, 'capacitor.config.json');
+  const capConfig = JSON.parse(fs.readFileSync(capConfigPath, 'utf8'));
+  capConfig.server = {
+    url: remoteServerUrl,
+    cleartext: true,
+    allowNavigation: ['*'],
+  };
+  fs.writeFileSync(capConfigPath, `${JSON.stringify(capConfig, null, 2)}\n`, 'utf8');
+  console.log(`✓ Capacitor configuré vers le serveur publié : ${remoteServerUrl}`);
+}
+
+if (!fs.existsSync(manifestPath)) {
+  console.error('AndroidManifest.xml introuvable. Exécutez d’abord "npx cap add android".');
+  process.exit(1);
+}
+
+// 1. Patch AndroidManifest.xml for Amazon Fire TV & Android TV (Leanback + IPTV Cleartext)
+let manifest = fs.readFileSync(manifestPath, 'utf8');
+
+if (!manifest.includes('android.software.leanback')) {
+  manifest = manifest.replace(
+    /<application\b/,
+    `    <uses-feature android:name="android.software.leanback" android:required="false" />\n` +
+      `    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />\n\n    <application`
+  );
+}
+
+if (!manifest.includes('android:banner=')) {
+  manifest = manifest.replace(
+    /<application\b/,
+    '<application android:banner="@drawable/tv_banner"'
+  );
+}
+
+if (!manifest.includes('android:usesCleartextTraffic=')) {
+  manifest = manifest.replace(
+    /<application\b/,
+    '<application android:usesCleartextTraffic="true"'
+  );
+}
+
+if (!manifest.includes('android.intent.category.LEANBACK_LAUNCHER')) {
+  manifest = manifest.replace(
+    /<category android:name="android\.intent\.category\.LAUNCHER"\s*\/>/,
+    `<category android:name="android.intent.category.LAUNCHER" />\n                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />`
+  );
+}
+
+fs.writeFileSync(manifestPath, manifest, 'utf8');
+console.log('✓ AndroidManifest.xml configuré pour Fire TV / Android TV (Leanback + Cleartext).');
+
+// 2. Copy Fire TV 320x180 banner & StadeTV Pro launcher icons
+const tvBannerSrc = path.join(rootDir, 'public', 'tv-banner.png');
+if (fs.existsSync(tvBannerSrc)) {
+  for (const folder of ['drawable', 'drawable-xhdpi']) {
+    const destDir = path.join(appMainDir, 'res', folder);
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(tvBannerSrc, path.join(destDir, 'tv_banner.png'));
+  }
+  console.log('✓ Bannière Fire TV (320×180) copiée dans res/drawable/tv_banner.png.');
+}
+
+const icon512Src = path.join(rootDir, 'public', 'pwa-512x512.png');
+const icon192Src = path.join(rootDir, 'public', 'pwa-192x192.png');
+if (fs.existsSync(icon512Src)) {
+  const mipmapTargets = [
+    { dir: 'mipmap-mdpi', src: fs.existsSync(icon192Src) ? icon192Src : icon512Src },
+    { dir: 'mipmap-hdpi', src: fs.existsSync(icon192Src) ? icon192Src : icon512Src },
+    { dir: 'mipmap-xhdpi', src: fs.existsSync(icon192Src) ? icon192Src : icon512Src },
+    { dir: 'mipmap-xxhdpi', src: icon512Src },
+    { dir: 'mipmap-xxxhdpi', src: icon512Src },
+  ];
+
+  for (const target of mipmapTargets) {
+    const destDir = path.join(appMainDir, 'res', target.dir);
+    if (fs.existsSync(destDir)) {
+      fs.copyFileSync(target.src, path.join(destDir, 'ic_launcher.png'));
+      fs.copyFileSync(target.src, path.join(destDir, 'ic_launcher_round.png'));
+      fs.copyFileSync(target.src, path.join(destDir, 'ic_launcher_foreground.png'));
+    }
+  }
+  console.log('✓ Icônes StadeTV Pro copiées dans res/mipmap-*.');
+}
+
+// 3. Patch MainActivity.java for Fire TV smooth IPTV autoplay + mixed content + remote focus
+const javaRoot = path.join(appMainDir, 'java');
+function findMainActivity(dir) {
+  if (!fs.existsSync(dir)) return null;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const found = findMainActivity(full);
+      if (found) return found;
+    } else if (entry.name === 'MainActivity.java') {
+      return full;
+    }
+  }
+  return null;
+}
+
+const mainActivityPath = findMainActivity(javaRoot);
+if (mainActivityPath) {
+  const pkgLine = fs
+    .readFileSync(mainActivityPath, 'utf8')
+    .split('\n')
+    .find((line) => line.trim().startsWith('package ')) || 'package com.stadetv.pro;';
+
+  const fireTvMainActivity = `${pkgLine}
+
+import android.os.Bundle;
+import android.view.WindowManager;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        // Empêche la mise en veille de la Fire TV pendant un match en direct
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        if (this.bridge != null && this.bridge.getWebView() != null) {
+            WebView webView = this.bridge.getWebView();
+            WebSettings settings = webView.getSettings();
+            settings.setMediaPlaybackRequiresUserGesture(false);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            settings.setDomStorageEnabled(true);
+            webView.requestFocus();
+        }
+    }
+}
+`;
+  fs.writeFileSync(mainActivityPath, fireTvMainActivity, 'utf8');
+  console.log(`✓ MainActivity.java optimisé pour Fire TV (lecture auto HLS + écran actif) : ${path.relative(rootDir, mainActivityPath)}`);
+}

@@ -1,0 +1,82 @@
+name: Build Fire TV & Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'URL publique publiée de StadeTV Pro (optionnel — recommandé pour le proxy /api, M3U & Xtream)'
+        required: false
+        default: ''
+
+jobs:
+  build-apk:
+    name: Compiler StadeTV Pro APK (Fire TV & Android)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Configurer Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Configurer Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Configurer Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Installer les dépendances
+        run: npm install
+
+      - name: Compiler l’application web StadeTV Pro
+        run: npm run build
+
+      - name: Générer et configurer le projet Android / Fire TV
+        env:
+          STADETV_SERVER_URL: ${{ github.event.inputs.server_url || vars.STADETV_SERVER_URL || '' }}
+        run: |
+          rm -rf android
+          npx cap add android
+          node scripts/configure-firetv-android.mjs
+          npx cap sync android
+
+      - name: Compiler l’APK installable (Debug signé)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Préparer l’APK final
+        run: |
+          mkdir -p release-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/StadeTV-Pro-FireTV.apk
+          ls -lh release-apk/StadeTV-Pro-FireTV.apk
+
+      - name: Publier l’APK téléchargeable
+        uses: actions/upload-artifact@v4
+        with:
+          name: StadeTV-Pro-FireTV-APK
+          path: release-apk/StadeTV-Pro-FireTV.apk
+          retention-days: 30
+
+      - name: Résumé d’installation Fire TV
+        run: |
+          {
+            echo "### StadeTV Pro — APK Fire TV & Android prêt"
+            echo ""
+            echo "1. Téléchargez l'artefact **StadeTV-Pro-FireTV-APK** ci-dessous et décompressez-le pour obtenir \`StadeTV-Pro-FireTV.apk\`."
+            echo "2. Sur votre **Fire TV**, activez **Paramètres → Ma Fire TV → Options pour les développeurs → Installer des applications inconnues** pour **Downloader**."
+            echo "3. Transférez ou ouvrez l'APK via **Downloader** (ou *Send Files to TV*) puis cliquez sur **Installer**."
+            echo ""
+            echo "> Astuce : pour que le proxy de flux et l'import M3U/Xtream fonctionnent aussi depuis l'APK, relancez ce workflow via **Run workflow** en collant l'URL publique publiée de votre app dans le champ \`server_url\` (ou enregistrez la variable de dépôt \`STADETV_SERVER_URL\`)."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,79 @@
+{
+  "entities": {
+    "UserSyncProfile": {
+      "title": "UserSyncProfile",
+      "description": "Cloud-synced StadeTV Pro user preferences, favorite folders, recent channel history, match alerts, replay/VOD resume positions, and SHA-256 hashed parental control settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "themeMode": { "type": "string", "enum": ["auto", "dark", "light"] },
+        "tvMode": { "type": "boolean" },
+        "favoriteFolders": { "type": "array" },
+        "recentChannelIds": { "type": "array" },
+        "alerts": { "type": "array" },
+        "replayResume": { "type": "object" },
+        "parentalEnabled": { "type": "boolean" },
+        "parentalPinHash": { "type": "string" },
+        "lockedCategories": { "type": "array" },
+        "lockedChannelIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "themeMode",
+        "tvMode",
+        "favoriteFolders",
+        "recentChannelIds",
+        "alerts",
+        "replayResume",
+        "parentalEnabled",
+        "parentalPinHash",
+        "lockedCategories",
+        "lockedChannelIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPlaylistSource": {
+      "title": "UserPlaylistSource",
+      "description": "Metadata for a user's custom M3U, IPTV-Org, or Xtream playlist source (never stores Xtream passwords).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["m3u-url", "m3u-paste", "xtream", "iptv-org"] },
+        "url": { "type": "string" },
+        "xtreamServer": { "type": "string" },
+        "xtreamUsername": { "type": "string" },
+        "channelCount": { "type": "integer" },
+        "addedAt": { "type": "string" },
+        "lastSyncAt": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "error"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "type",
+        "channelCount",
+        "addedAt",
+        "lastSyncAt",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSyncProfile" },
+      "description": "Owner-only synced profile storing preferences, favorites, recent history, alerts, resume positions, and hashed parental PIN settings."
+    },
+    "/users/{userId}/sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/UserPlaylistSource" },
+      "description": "Owner-only playlist source metadata (excluding secrets/passwords)."
+    }
+  }
+}
