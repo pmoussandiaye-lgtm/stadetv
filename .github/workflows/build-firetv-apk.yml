@@ -32,8 +32,13 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Configurer Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configurer Android SDK (préinstallé)
+        run: |
+          SDK_BIN="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$SDK_BIN" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          "$SDK_BIN" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Installer les dépendances
         run: npm install
