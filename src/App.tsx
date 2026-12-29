@@ -104,6 +104,7 @@ declare global {
 
 const TV_CATEGORIES: TvCategory[] = [
   'Tous',
+  'Islamique',
   'Sport',
   'Actualités',
   'Cinéma & Séries',

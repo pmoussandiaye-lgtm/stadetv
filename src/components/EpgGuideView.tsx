@@ -15,6 +15,7 @@ interface EpgGuideViewProps {
 
 const EPG_CATEGORIES: TvCategory[] = [
   'Tous',
+  'Islamique',
   'Sport',
   'Actualités',
   'Cinéma & Séries',

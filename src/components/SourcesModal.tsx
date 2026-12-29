@@ -22,6 +22,7 @@ interface SourcesPanelProps {
 type SourceTab = 'm3u-url' | 'm3u-paste' | 'xtream' | 'iptv-org';
 
 const IPTV_ORG_CATEGORY_PACKS: Array<{ key: string; label: string; category?: Exclude<TvCategory, 'Tous'> }> = [
+  { key: 'religious', label: 'Islamique & Religion', category: 'Islamique' },
   { key: 'sports', label: 'Sport Mondial', category: 'Sport' },
   { key: 'news', label: 'Actualités', category: 'Actualités' },
   { key: 'movies', label: 'Cinéma & Séries', category: 'Cinéma & Séries' },
@@ -33,6 +34,7 @@ const IPTV_ORG_CATEGORY_PACKS: Array<{ key: string; label: string; category?: Ex
 
 const IPTV_ORG_COUNTRY_PACKS: Array<{ key: string; label: string }> = [
   { key: 'sn', label: 'Sénégal' },
+  { key: 'sa', label: 'Arabie Saoudite' },
   { key: 'fr', label: 'France' },
   { key: 'ci', label: 'Côte d’Ivoire' },
   { key: 'cm', label: 'Cameroun' },

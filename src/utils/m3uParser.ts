@@ -14,6 +14,10 @@ const SPORT_KEYWORDS: Array<{ sport: Exclude<SportCategory, 'Tous'>; pattern: Re
 const GENERAL_SPORTS_HINT = /(sport|sports|foot|football|soccer|basket|nba|tennis|f1|formula|moto|racing|rally|fight|ufc|mma|box|golf|rugby|hockey|nhl|nfl|mlb|olymp|fifa|uefa|espn|eurosport|bein|dazn|red bull|fuel|cycl|padel|volley|handball|athlet|arryadia|alkass|equipe|golazo|draftkings)/i;
 
 const CATEGORY_PATTERNS: Array<{ category: Exclude<TvCategory, 'Tous'>; pattern: RegExp }> = [
+  {
+    category: 'Islamique',
+    pattern: /(islam|islamic|islamique|quran|coran|sunnah|sunna|makkah|mecca|madinah|medina|iqraa|iqra|assadissa|al\s*majd|resalah|risalah|muslim|huda\s*tv|hidayah|peace\s*tv|mercy\s*tv|madani|azhari|mourid|touba\s*tv|lamp\s*fall|bichri|asfiyahi|ahlou\s*sunnah|a2i\s*religion|nidae\s*al\s*islam|noor\s*tv|afasy)/i,
+  },
   { category: 'Sport', pattern: GENERAL_SPORTS_HINT },
   { category: 'Actualités', pattern: /(news|info|actualit|france\s*24|euronews|africanews|africa\s*24|cnews|bfm|lci|24\s*horas|al\s*jazeera|bbc\s*news|cnn|dw\s*english|bloomberg|sky\s*news|abc\s*news|3catinfo)/i },
   { category: 'Cinéma & Séries', pattern: /(movie|film|cin[ée]ma|cin[ée]|thriller|series|s[ée]ries|amc|artflix|rakuten|western|emotion|drama|action\s*tv|hollywood)/i },
@@ -23,11 +27,11 @@ const CATEGORY_PATTERNS: Array<{ category: Exclude<TvCategory, 'Tous'>; pattern:
 ];
 
 const COUNTRY_PATTERNS: Array<{ country: string; code: string; pattern: RegExp }> = [
-  { country: 'Sénégal', code: 'SN', pattern: /\b(sn|senegal|sénégal|dakar|rts\s*1|tfm|2stv|sentv|walf|a2i|gms tv|seneweb|louga|senjeunes|touba|lamp fall)\b|\.sn\b/i },
+  { country: 'Sénégal', code: 'SN', pattern: /\b(sn|senegal|sénégal|dakar|rts\s*1|tfm|2stv|sentv|walf|a2i|gms tv|seneweb|louga|senjeunes|touba|lamp fall|ahlou sunnah)\b|\.sn\b/i },
   { country: 'Côte d’Ivoire', code: 'CI', pattern: /\b(ci|ivoire|ivory coast|abidjan|rti\s*1|rti\s*2|nci|lifetv|afroculture)\b|\.ci\b/i },
   { country: 'Cameroun', code: 'CM', pattern: /\b(cm|cameroon|cameroun|crtv|cam\s*10|equinoxe|canal\s*2)\b|\.cm\b/i },
-  { country: 'Maroc', code: 'MA', pattern: /\b(ma|morocco|maroc|arryadia|snrt|medi1|chada|2m|mbc\s*5)\b|\.ma\b/i },
-  { country: 'Tunisie', code: 'TN', pattern: /\b(tn|tunisia|tunisie|watania|mosaique|nessma)\b|\.tn\b/i },
+  { country: 'Maroc', code: 'MA', pattern: /\b(ma|morocco|maroc|arryadia|snrt|medi1|chada|2m|mbc\s*5|assadissa)\b|\.ma\b/i },
+  { country: 'Tunisie', code: 'TN', pattern: /\b(tn|tunisia|tunisie|watania|mosaique|nessma|zitouna)\b|\.tn\b/i },
   { country: 'Algérie', code: 'DZ', pattern: /\b(dz|algeria|algérie|al24|entv|echorouk|ennahar)\b|\.dz\b/i },
   { country: 'Burkina Faso', code: 'BF', pattern: /\b(bf|burkina|rtb)\b|\.bf\b/i },
   { country: 'Mali', code: 'ML', pattern: /\b(ml|mali|ortm|africable|tm1)\b|\.ml\b/i },
@@ -40,8 +44,8 @@ const COUNTRY_PATTERNS: Array<{ country: string; code: string; pattern: RegExp }
   { country: 'France', code: 'FR', pattern: /\b(fr|france|français|lequipe|l'équipe|canal|rmc|tf1|france\s*24|france tv|cnews|cannes|africa\s*24|figaro|pluto tv)\b|\.fr\b/i },
   { country: 'Belgique', code: 'BE', pattern: /\b(be|belgium|belgique|rtbf|vrt|fun vision|bam-tv)\b|\.be\b/i },
   { country: 'Suisse', code: 'CH', pattern: /\b(ch|switzerland|suisse|rts|srf|3sat)\b|\.ch\b/i },
-  { country: 'États-Unis', code: 'US', pattern: /\b(us|usa|united states|cbs|espn|fox|nbc|nba|nfl|mlb|nhl|amc|court tv|babyfirst|brat tv|30a|bellator)\b|\.us\b/i },
-  { country: 'Royaume-Uni', code: 'GB', pattern: /\b(uk|gb|united kingdom|bbc|sky sports|bt sport|tnt sports|itv|eurovision|motorsport)\b|\.uk\b/i },
+  { country: 'États-Unis', code: 'US', pattern: /\b(us|usa|united states|cbs|espn|fox|nbc|nba|nfl|mlb|nhl|amc|court tv|babyfirst|brat tv|30a|bellator|muslim network)\b|\.us\b/i },
+  { country: 'Royaume-Uni', code: 'GB', pattern: /\b(uk|gb|united kingdom|bbc|sky sports|bt sport|tnt sports|itv|eurovision|motorsport|noor tv)\b|\.uk\b/i },
   { country: 'Espagne', code: 'ES', pattern: /\b(es|spain|espagne|espana|real madrid|sevilla|barca|teledeporte|rtve|24 horas|movistar|3cat)\b|\.es\b/i },
   { country: 'Allemagne', code: 'DE', pattern: /\b(de|germany|allemagne|deutschland|sport1|ard|zdf|dw|dokusat|deluxe music)\b|\.de\b/i },
   { country: 'Italie', code: 'IT', pattern: /\b(it|italy|italie|italia|rai|sportitalia|supertennis|7 gold|70-80)\b|\.it\b/i },
@@ -53,8 +57,12 @@ const COUNTRY_PATTERNS: Array<{ country: string; code: string; pattern: RegExp }
   { country: 'Argentine', code: 'AR', pattern: /\b(ar|argentina|argentine|showsport)\b|\.ar\b/i },
   { country: 'Mexique', code: 'MX', pattern: /\b(mx|mexico|mexique|azteca|adn\s*40)\b|\.mx\b/i },
   { country: 'Pérou', code: 'PE', pattern: /\b(pe|peru|pérou|bicolor)\b|\.pe\b/i },
+  { country: 'Arabie Saoudite', code: 'SA', pattern: /\b(sa|saudi|saoudite|arabie|makkah|mecca|madinah|medina|mecque|médine|al resalah|iqraa|nidae al islam)\b|\.sa\b/i },
   { country: 'Qatar', code: 'QA', pattern: /\b(qa|qatar|alkass|al kass|bein|al jazeera|al rayyan)\b|\.qa\b/i },
-  { country: 'Émirats Arabes Unis', code: 'AE', pattern: /\b(ae|uae|dubai|emirates|cnbc arabiya|mbc persia)\b|\.ae\b/i },
+  { country: 'Émirats Arabes Unis', code: 'AE', pattern: /\b(ae|uae|dubai|emirates|sharjah|cnbc arabiya|mbc persia)\b|\.ae\b/i },
+  { country: 'Bahreïn', code: 'BH', pattern: /\b(bh|bahrain|bahreïn)\b|\.bh\b/i },
+  { country: 'Égypte', code: 'EG', pattern: /\b(eg|egypt|égypte|huda tv|azhari)\b|\.eg\b/i },
+  { country: 'Pakistan', code: 'PK', pattern: /\b(pk|pakistan|madani)\b|\.pk\b/i },
   { country: 'Turquie', code: 'TR', pattern: /\b(tr|turkey|turquie|turkiye|trt|24 tv)\b|\.tr\b/i },
   { country: 'Japon', code: 'JP', pattern: /\b(jp|japan|japon|nhk|j sports|weathernews)\b|\.jp\b/i },
   { country: 'Corée du Sud', code: 'KR', pattern: /\b(kr|korea|corée|arirang|ebs)\b|\.kr\b/i },

@@ -109,6 +109,10 @@ test('Category, sport and country classifiers handle multilingual broadcast labe
   assert.equal(classifyTvCategory('DW Documentary'), 'Documentaires');
   assert.equal(classifyTvCategory('Deluxe Music HD'), 'Musique');
   assert.equal(classifyTvCategory('BabyFirst Kids'), 'Jeunesse');
+  assert.equal(classifyTvCategory('Saudi Quran TV (La Mecque)'), 'Islamique');
+  assert.equal(classifyTvCategory('Saudi Sunnah TV (Médine)'), 'Islamique');
+  assert.equal(classifyTvCategory('Ahlou Sunnah TV'), 'Islamique');
+  assert.equal(classifyTvCategory('Iqraa Quran'), 'Islamique');
   assert.equal(classifySport('Real Madrid TV HD'), 'Football');
   assert.equal(classifySport('Formula 1 Paddock Live'), 'Sports Mécaniques');
   assert.equal(classifySport('SuperTennis Italia'), 'Tennis');
@@ -118,6 +122,10 @@ test('Category, sport and country classifiers handle multilingual broadcast labe
   assert.equal(classifyCountry('GMS TV Dakar').country, 'Sénégal');
   assert.equal(classifyCountry('CRTV News', 'CM').country, 'Cameroun');
   assert.equal(classifyCountry('Ivoire Channel', 'CI').country, 'Côte d’Ivoire');
+  assert.equal(classifyCountry('Saudi Quran TV (La Mecque)', 'SA').country, 'Arabie Saoudite');
+  assert.equal(classifyCountry('Bahrain Quran TV', 'BH').country, 'Bahreïn');
+  assert.equal(classifyCountry('Huda TV', 'EG').country, 'Égypte');
+  assert.equal(classifyCountry('Madani Channel English', 'PK').country, 'Pakistan');
 });
 
 test('EPG engine maps real Xtream listings and computes live progress', () => {

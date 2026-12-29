@@ -6,7 +6,8 @@ export type TvCategory =
   | 'Documentaires'
   | 'Divertissement'
   | 'Musique'
-  | 'Jeunesse';
+  | 'Jeunesse'
+  | 'Islamique';
 
 export type SportCategory =
   | 'Tous'

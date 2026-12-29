@@ -4,6 +4,7 @@ import type { ParentalConfig, ParentalLockTarget } from '../types/iptv';
 import { hashParentalPin, isValidFourDigitPin, verifyParentalPin } from '../utils/iptvFeatures';
 
 const LOCKABLE_SCOPES: ParentalLockTarget[] = [
+  'Islamique',
   'Sport',
   'Actualités',
   'Cinéma & Séries',
