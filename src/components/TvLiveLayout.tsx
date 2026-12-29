@@ -52,6 +52,7 @@ interface TvLiveLayoutProps {
   onRecallChannel?: () => void;
   hiddenCountryCount?: number;
   onOpenSettings?: () => void;
+  onOpenCast?: (currentTime: number) => void;
 }
 
 export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
@@ -99,6 +100,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
   onRecallChannel,
   hiddenCountryCount = 0,
   onOpenSettings,
+  onOpenCast,
 }) => {
   const playerControlRef = useRef<VideoPlayerHandle | null>(null);
   const groupListRef = useRef<HTMLDivElement | null>(null);
@@ -592,6 +594,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
             proSettings={proSettings}
             recallChannel={recallChannel}
             onRecallChannel={onRecallChannel}
+            onOpenCast={onOpenCast}
             controlRef={playerControlRef}
           />
         </div>

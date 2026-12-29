@@ -50,14 +50,14 @@ export const PromoShowcaseSection: React.FC<PromoShowcaseSectionProps> = ({
     <section
       aria-labelledby="welcome-promo-heading"
       data-testid="welcome-promo-showcase"
-      className="mt-6 pt-5 border-t border-[#DDDCD5] dark:border-[#1E2128]"
+      className="mt-4 pt-3.5 border-t border-[#DDDCD5] dark:border-[#1E2128]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <div className="flex items-center gap-2">
-          <Megaphone className="w-4 h-4 text-[#D9381E]" aria-hidden="true" />
+          <Megaphone className="w-3.5 h-3.5 text-[#D9381E]" aria-hidden="true" />
           <h2
             id="welcome-promo-heading"
-            className="font-display text-lg font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE]"
+            className="font-display text-base font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE]"
           >
             {config.sectionTitle}
           </h2>
@@ -66,26 +66,26 @@ export const PromoShowcaseSection: React.FC<PromoShowcaseSectionProps> = ({
           type="button"
           data-testid="welcome-manage-promos-btn"
           onClick={onOpenPromoEditor}
-          className="px-2.5 h-8 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] hover:border-[#D9381E] text-[11px] font-semibold text-[#5C5F66] dark:text-[#A4A8B2] hover:text-[#121316] dark:hover:text-[#F3F2EE] inline-flex items-center gap-1.5 transition-colors"
+          className="px-2.5 h-7 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] hover:border-[#D9381E] text-[11px] font-semibold text-[#5C5F66] dark:text-[#A4A8B2] hover:text-[#121316] dark:hover:text-[#F3F2EE] inline-flex items-center gap-1.5 transition-colors"
         >
-          <Settings className="w-3.5 h-3.5" />
+          <Settings className="w-3 h-3" />
           <span>Modifier les pubs</span>
         </button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {visibleApps.map((app) => {
           const hasValidLink = isSafePromoUrl(app.url);
           return (
             <article
               key={app.id}
               data-testid={`promo-card-${app.id}`}
-              className="bg-white dark:bg-[#111316] border border-[#DDDCD5] dark:border-[#242830] p-4 flex flex-col justify-between gap-3.5"
+              className="bg-white dark:bg-[#111316] border border-[#DDDCD5] dark:border-[#242830] p-3 flex flex-col justify-between gap-2.5"
               style={{ borderTopWidth: '3px', borderTopColor: app.accentColor }}
             >
-              <div className="flex items-start gap-3">
+              <div className="flex items-start gap-2.5">
                 <div
-                  className="w-11 h-11 shrink-0 flex items-center justify-center border border-black/10 dark:border-white/15 overflow-hidden"
+                  className="w-9 h-9 shrink-0 flex items-center justify-center border border-black/10 dark:border-white/15 overflow-hidden"
                   style={{
                     backgroundColor: app.logoDataUrl ? 'transparent' : app.accentColor,
                   }}
@@ -97,47 +97,47 @@ export const PromoShowcaseSection: React.FC<PromoShowcaseSectionProps> = ({
                       className="w-full h-full object-contain"
                     />
                   ) : (
-                    <span className="font-display text-base font-bold tracking-wider text-white">
+                    <span className="font-display text-sm font-bold tracking-wider text-white">
                       {getPromoMonogram(app.name)}
                     </span>
                   )}
                 </div>
 
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-display text-lg font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE] truncate">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <h3 className="font-display text-base font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE] truncate">
                       {app.name}
                     </h3>
                     <span className="text-[10px] font-mono-num font-semibold uppercase tracking-wider text-[#5C5F66] dark:text-[#8E929B] shrink-0">
                       {app.badge}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs text-[#5C5F66] dark:text-[#9EA2AC] leading-relaxed line-clamp-2">
+                  <p className="mt-0.5 text-[11px] text-[#5C5F66] dark:text-[#9EA2AC] leading-snug line-clamp-2">
                     {app.tagline || `Découvrez ${app.name} sur vos appareils.`}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 pt-2.5 border-t border-[#ECEAE3] dark:border-[#1E2128]">
+              <div className="flex items-center gap-2 pt-2 border-t border-[#ECEAE3] dark:border-[#1E2128]">
                 {hasValidLink ? (
                   <>
                     <a
                       href={app.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex-1 h-9 px-3 bg-[#121316] dark:bg-[#1B1F27] hover:bg-[#D9381E] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      className="flex-1 h-8 px-2.5 bg-[#121316] dark:bg-[#1B1F27] hover:bg-[#D9381E] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
                     >
                       <span>Découvrir</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
+                      <ExternalLink className="w-3 h-3" />
                     </a>
                     <button
                       type="button"
                       data-testid={`promo-qr-btn-${app.id}`}
                       onClick={() => setQrModalApp(app)}
                       aria-label={`Afficher le QR Code pour ${app.name}`}
-                      className="h-9 px-3 border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#14171C] hover:border-[#D9381E] text-[#121316] dark:text-[#F3F2EE] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                      className="h-8 px-2.5 border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#14171C] hover:border-[#D9381E] text-[#121316] dark:text-[#F3F2EE] text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors"
                     >
-                      <QrCode className="w-3.5 h-3.5" />
+                      <QrCode className="w-3 h-3" />
                       <span>QR TV</span>
                     </button>
                   </>
@@ -145,9 +145,9 @@ export const PromoShowcaseSection: React.FC<PromoShowcaseSectionProps> = ({
                   <button
                     type="button"
                     onClick={onOpenPromoEditor}
-                    className="w-full h-9 px-3 border border-dashed border-[#C9C7BE] dark:border-[#2E333D] bg-[#FAF9F6] dark:bg-[#0D0F12] hover:border-[#D9381E] text-[11px] font-medium text-[#5C5F66] dark:text-[#9699A0] hover:text-[#121316] dark:hover:text-[#F3F2EE] inline-flex items-center justify-center gap-1.5 transition-colors"
+                    className="w-full h-8 px-2.5 border border-dashed border-[#C9C7BE] dark:border-[#2E333D] bg-[#FAF9F6] dark:bg-[#0D0F12] hover:border-[#D9381E] text-[11px] font-medium text-[#5C5F66] dark:text-[#9699A0] hover:text-[#121316] dark:hover:text-[#F3F2EE] inline-flex items-center justify-center gap-1 transition-colors"
                   >
-                    <span>Ajouter le lien &amp; QR Code dans Paramètres →</span>
+                    <span>Ajouter le lien &amp; QR Code →</span>
                   </button>
                 )}
               </div>

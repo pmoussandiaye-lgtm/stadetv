@@ -3,6 +3,7 @@ import Hls from 'hls.js';
 import {
   Activity,
   ArrowLeftRight,
+  Cast,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -123,6 +124,7 @@ interface VideoPlayerProps {
   proSettings?: ProPlayerSettings;
   recallChannel?: SportsChannel | null;
   onRecallChannel?: () => void;
+  onOpenCast?: (currentTime: number) => void;
   controlRef?: React.MutableRefObject<VideoPlayerHandle | null>;
   onPlaybackStateChange?: (state: VideoPlayerPlaybackState) => void;
 }
@@ -147,6 +149,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   proSettings = DEFAULT_PRO_SETTINGS,
   recallChannel = null,
   onRecallChannel,
+  onOpenCast,
   controlRef,
   onPlaybackStateChange,
 }) => {
@@ -1554,6 +1557,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   >
                     <Activity className="w-3.5 h-3.5" />
                   </button>
+
+                  {onOpenCast && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      data-testid="player-cast-tv-btn"
+                      onClick={() => onOpenCast(videoRef.current?.currentTime || 0)}
+                      aria-label="Envoyer cette vidéo sur ma TV (Xalam Cast)"
+                      title="Xalam Cast · Envoyer sur la TV"
+                      className="w-8 h-8 border border-white/15 bg-black/60 hover:bg-[#D9381E] hover:border-[#D9381E] text-white/90 inline-flex items-center justify-center shrink-0 transition-colors"
+                    >
+                      <Cast className="w-3.5 h-3.5" />
+                    </button>
+                  )}
 
                   {canPiP && (
                     <button

@@ -492,7 +492,7 @@ export function computeBackNavigationAction(state: {
   hasActiveReplay: boolean;
   section: AppSection;
 }): BackNavigationAction {
-  if (state.showWelcomeScreen) return 'none';
+  if (state.showWelcomeScreen) return state.hasOpenModal ? 'close_modal' : 'none';
   if (state.hasZapDigits) return 'clear_zap';
   if (state.isFullscreen) return 'exit_fullscreen';
   if (state.hasOpenModal) return 'close_modal';

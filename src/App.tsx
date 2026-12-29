@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BellRing,
+  Cast,
   Home,
   KeyRound,
   Lock,
   Plus,
   Settings,
   X,
+  Users,
 } from 'lucide-react';
 import type {
   AppSection,
@@ -98,6 +100,15 @@ import {
   normalizePromoShowcase,
   type PromoShowcaseConfig,
 } from './utils/promoApps';
+import { parseCastQueryParams } from './utils/castHelpers';
+import { useXalamCast } from './hooks/useXalamCast';
+import { WatchTogether } from './components/WatchTogether';
+import { parseWatchRoomId } from './utils/watchTogether';
+import {
+  CastStudioModal,
+  type ActivePlayingMediaContext,
+} from './components/CastStudioModal';
+import { TvCastPlayerOverlay } from './components/TvCastPlayerOverlay';
 
 const STORAGE_KEYS = {
   CUSTOM_CHANNELS: 'stadetv_custom_channels_v2',
@@ -261,6 +272,16 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('player');
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const cast = useXalamCast();
+  const [castModalOpen, setCastModalOpen] = useState(false);
+  const [watchRoomId, setWatchRoomId] = useState<string | null>(() => parseWatchRoomId(window.location.search));
+  const [watchOpen, setWatchOpen] = useState<boolean>(() => watchRoomId !== null);
+  const [castModalInitialTab, setCastModalInitialTab] = useState<'tv' | 'phone'>('tv');
+  const [castInitialJoinCode, setCastInitialJoinCode] = useState<string | null>(null);
+  const [castInitialSharedUrl, setCastInitialSharedUrl] = useState<string | null>(null);
+  const [castInitialSharedTitle, setCastInitialSharedTitle] = useState<string | null>(null);
+  const [castCurrentTimeSnapshot, setCastCurrentTimeSnapshot] = useState<number>(0);
+  const [dismissedCastMediaId, setDismissedCastMediaId] = useState<string | null>(null);
   const [parentalModal, setParentalModal] = useState<{
     open: boolean;
     mode: 'settings' | 'unlock';
@@ -825,7 +846,7 @@ export default function App() {
       showWelcomeScreen,
       hasZapDigits: Boolean(zapDigits),
       isFullscreen: Boolean(document.fullscreenElement),
-      hasOpenModal: sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open,
+      hasOpenModal: sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open || castModalOpen || watchOpen,
       hasActiveReplay: Boolean(activeReplay),
       section,
     });
@@ -842,6 +863,11 @@ export default function App() {
         if (sourcesModalOpen) setSourcesModalOpen(false);
         if (settingsModalOpen) setSettingsModalOpen(false);
         if (accountModalOpen) setAccountModalOpen(false);
+        if (castModalOpen) setCastModalOpen(false);
+        if (watchOpen) {
+          setWatchOpen(false);
+          setWatchRoomId(null);
+        }
         if (parentalModal.open) setParentalModal((p) => ({ ...p, open: false }));
         return true;
       case 'exit_replay':
@@ -864,6 +890,8 @@ export default function App() {
     settingsModalOpen,
     accountModalOpen,
     parentalModal.open,
+    castModalOpen,
+    watchOpen,
     activeReplay,
     section,
   ]);
@@ -889,7 +917,7 @@ export default function App() {
         return;
       }
 
-      if (showWelcomeScreen || isTyping || sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open) return;
+      if (showWelcomeScreen || isTyping || sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open || castModalOpen || watchOpen) return;
 
       if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (recallChannel) {
@@ -1507,6 +1535,61 @@ export default function App() {
     { id: 'favorites', label: 'Favoris' },
   ];
 
+  // Auto-open Xalam Cast Phone Sender when opened via TV QR Code (?cast=XXXXXX) or Android Share (?shareUrl=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const { castCode, sharedUrl, sharedTitle } = parseCastQueryParams(window.location.search);
+    if (castCode || sharedUrl) {
+      setCastModalInitialTab('phone');
+      setCastInitialJoinCode(castCode);
+      setCastInitialSharedUrl(sharedUrl);
+      setCastInitialSharedTitle(sharedTitle);
+      setCastModalOpen(true);
+      if (castCode) {
+        cast.connectToTv(castCode);
+      }
+    }
+    // Run once on mount to handle incoming QR/share deep-links
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-open TV Cast Player automatically when a new video arrives from a connected phone
+  useEffect(() => {
+    if (cast.role === 'tv' && cast.activeMedia?.id && cast.activeMedia.id !== dismissedCastMediaId) {
+      setDismissedCastMediaId(null);
+      setCastModalOpen(false);
+    }
+  }, [cast.role, cast.activeMedia?.id, dismissedCastMediaId]);
+
+  const currentWatchingForCast: ActivePlayingMediaContext | null = useMemo(() => {
+    if (activeReplay) {
+      return {
+        title: activeReplay.title,
+        subtitle: `${activeReplay.channelName} · ${activeReplay.competition}`,
+        url: activeReplay.streamUrl,
+        mediaKind: /\.m3u8(\?|$)/i.test(activeReplay.streamUrl) ? 'hls' : 'video',
+        currentTime: castCurrentTimeSnapshot || replayResume[activeReplay.id] || 0,
+      };
+    }
+    if (activeChannel) {
+      return {
+        title: activeChannel.name,
+        subtitle: `${activeChannel.category} · ${activeChannel.country} · ${activeChannel.quality}`,
+        url: activeChannel.streamUrl,
+        mediaKind: /\.m3u8(\?|$)/i.test(activeChannel.streamUrl) ? 'hls' : 'video',
+        poster: activeChannel.logoUrl,
+        currentTime: castCurrentTimeSnapshot,
+      };
+    }
+    return null;
+  }, [activeChannel, activeReplay, castCurrentTimeSnapshot, replayResume]);
+
+  const handleOpenCastFromPlayer = useCallback((currentTime: number) => {
+    setCastCurrentTimeSnapshot(currentTime);
+    setCastModalInitialTab('phone');
+    setCastModalOpen(true);
+  }, []);
+
   const settingsModalNode = settingsModalOpen ? (
     <SettingsModal
       settings={proSettings}
@@ -1530,6 +1613,60 @@ export default function App() {
     />
   ) : null;
 
+  const castModalNode = castModalOpen ? (
+    <CastStudioModal
+      cast={cast}
+      initialTab={castModalInitialTab}
+      initialJoinCode={castInitialJoinCode}
+      initialSharedUrl={castInitialSharedUrl}
+      initialSharedTitle={castInitialSharedTitle}
+      currentWatching={currentWatchingForCast}
+      onClose={() => setCastModalOpen(false)}
+    />
+  ) : null;
+
+  const openWatchTogether = () => {
+    setCastCurrentTimeSnapshot(document.querySelector('video')?.currentTime || 0);
+    setWatchOpen(true);
+  };
+
+  const watchTogetherNode = watchOpen ? (
+    <WatchTogether
+      current={showWelcomeScreen ? null : currentWatchingForCast}
+      currentIsPrivate={
+        activeReplay
+          ? /xtream-/.test(`${activeReplay.id} ${activeReplay.channelId}`)
+          : Boolean(activeChannel?.sourceId.startsWith('xtream-'))
+      }
+      initialRoomId={watchRoomId}
+      onClose={() => {
+        setWatchOpen(false);
+        if (watchRoomId) {
+          setWatchRoomId(null);
+          window.history.replaceState(null, '', window.location.pathname);
+        }
+      }}
+    />
+  ) : null;
+
+  const tvCastOverlayNode =
+    cast.role === 'tv' &&
+    cast.activeMedia &&
+    cast.activeMedia.id !== dismissedCastMediaId ? (
+      <TvCastPlayerOverlay
+        media={cast.activeMedia}
+        roomCode={cast.roomCode}
+        phoneCount={cast.phoneCount}
+        incomingRemoteStream={cast.incomingRemoteStream}
+        webrtcStatus={cast.webrtcStatus}
+        lastCommand={cast.lastCommand}
+        onReportState={cast.reportTvState}
+        onClose={() => {
+          setDismissedCastMediaId(cast.activeMedia?.id || 'closed');
+        }}
+      />
+    ) : null;
+
   if (showWelcomeScreen) {
     return (
       <>
@@ -1552,6 +1689,13 @@ export default function App() {
             setSettingsInitialTab('player');
             setSettingsModalOpen(true);
           }}
+          onOpenCast={() => {
+            setCastModalInitialTab(cast.role === 'phone' ? 'phone' : 'tv');
+            setCastModalOpen(true);
+          }}
+          onOpenWatch={openWatchTogether}
+          castActive={cast.role !== 'idle' && cast.connectionStatus === 'connected'}
+          castRoomCode={cast.roomCode}
           onCycleTheme={cycleThemeMode}
           onEnterAppCatalog={handleEnterAppCatalog}
           onEnterSavedXtreamOnly={handleEnterSavedXtreamOnly}
@@ -1560,6 +1704,9 @@ export default function App() {
           onConnectXtreamOnly={handleConnectXtreamOnly}
         />
         {settingsModalNode}
+        {castModalNode}
+        {tvCastOverlayNode}
+        {watchTogetherNode}
       </>
     );
   }
@@ -1645,6 +1792,43 @@ export default function App() {
               type="button"
               data-tv-zone="nav"
               data-tv-index={tvNavItems.length + 2}
+              data-testid="open-cast-btn"
+              onClick={() => {
+                setCastModalInitialTab(cast.role === 'phone' ? 'phone' : 'tv');
+                setCastModalOpen(true);
+              }}
+              aria-label="Ouvrir Xalam Cast (Téléphone vers TV)"
+              title="Xalam Cast · Téléphone vers TV"
+              className={`px-2.5 sm:px-3 h-9 border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                cast.role !== 'idle' && cast.connectionStatus === 'connected'
+                  ? 'border-[#D9381E] bg-[#D9381E]/20 text-[#FF5A36]'
+                  : 'border-[#2A2D34] bg-[#15181E] text-[#E5E7EB] hover:text-white'
+              }`}
+            >
+              <Cast className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">
+                {cast.role !== 'idle' && cast.roomCode ? `Cast ${cast.roomCode}` : 'Cast TV'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-tv-zone="nav"
+              data-tv-index={tvNavItems.length + 3}
+              data-testid="open-watch-btn"
+              onClick={openWatchTogether}
+              aria-label="Regarder ensemble à distance"
+              title="Regarder ensemble à distance"
+              className="px-2.5 sm:px-3 h-9 border border-[#2A2D34] bg-[#15181E] text-[#E5E7EB] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Ensemble</span>
+            </button>
+
+            <button
+              type="button"
+              data-tv-zone="nav"
+              data-tv-index={tvNavItems.length + 4}
               data-testid="open-settings-btn"
               onClick={() => setSettingsModalOpen(true)}
               aria-label="Ouvrir les paramètres Xalam Pro"
@@ -1790,6 +1974,7 @@ export default function App() {
             onRecallChannel={handleRecallChannel}
             hiddenCountryCount={proSettings.hiddenCountries.length}
             onOpenSettings={() => setSettingsModalOpen(true)}
+            onOpenCast={handleOpenCastFromPlayer}
           />
         </main>
       ) : (
@@ -1932,6 +2117,9 @@ export default function App() {
       )}
 
       {settingsModalNode}
+      {castModalNode}
+      {tvCastOverlayNode}
+      {watchTogetherNode}
 
       {accountModalOpen && (
         <AccountModal

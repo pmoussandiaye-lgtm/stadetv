@@ -1,9 +1,15 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WebSocket, WebSocketServer } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { isPrivateOrReservedIp, validateExternalHttpUrl } from './src/utils/urlSecurity.ts';
+import { registerWatchRooms } from './src/server/watchRooms.ts';
 import type { LiveMatchScore, SportCategory } from './src/types/iptv.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -11,6 +17,128 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const MAX_M3U_BYTES = 5 * 1024 * 1024; // 5 MB cap
+const MAX_CAST_UPLOAD_BYTES = 30 * 1024 * 1024; // 30 MB cap: the published server refuses larger requests
+const CAST_ROOM_TTL_MS = 60 * 60 * 1000; // 60 min idle room cleanup
+
+interface CastMediaState {
+  id: string;
+  mode: 'url' | 'webrtc' | 'upload';
+  url?: string;
+  title: string;
+  subtitle?: string;
+  poster?: string;
+  mediaKind: 'hls' | 'video' | 'embed' | 'webrtc';
+  currentTime: number;
+  duration: number;
+  isPlaying: boolean;
+  isMuted: boolean;
+  volume: number;
+  updatedAt: number;
+}
+
+interface CastUploadedFile {
+  mediaId: string;
+  roomCode: string;
+  filePath: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  createdAt: number;
+}
+
+interface CastRoom {
+  code: string;
+  tvSocket: WebSocket | null;
+  /** Secret known only to the TV that opened the room, required to take it back */
+  tvToken: string;
+  tvName: string;
+  phones: Map<string, { socket: WebSocket; name: string }>;
+  activeMedia: CastMediaState | null;
+  uploadedMediaIds: Set<string>;
+  lastActivityAt: number;
+}
+
+const castRooms = new Map<string, CastRoom>();
+const castUploadedFiles = new Map<string, CastUploadedFile>();
+
+/** Phones never need the media address, which can carry IPTV credentials. */
+function publicMedia(media: CastMediaState | null): CastMediaState | null {
+  return media ? { ...media, url: undefined } : null;
+}
+
+// Wrong TV codes per address, so nobody can try them all
+const castFailures = new Map<string, { count: number; resetAt: number }>();
+function castFailureCount(ip: string, add = 0): number {
+  const now = Date.now();
+  if (castFailures.size > 5000) castFailures.clear();
+  const entry = castFailures.get(ip);
+  const current = entry && entry.resetAt > now ? entry : { count: 0, resetAt: now + 10 * 60 * 1000 };
+  current.count += add;
+  castFailures.set(ip, current);
+  return current.count;
+}
+
+function safeSendWs(socket: WebSocket | null | undefined, payload: Record<string, unknown>): void {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  try {
+    socket.send(JSON.stringify(payload));
+  } catch {
+    // Socket closed mid-flight
+  }
+}
+
+function generateCastRoomCode(): string {
+  for (let i = 0; i < 30; i += 1) {
+    const code = String(crypto.randomInt(100000, 1000000));
+    if (!castRooms.has(code)) return code;
+  }
+  return String(Date.now()).slice(-6);
+}
+
+function cleanupUploadedMediaFile(mediaId: string): void {
+  const entry = castUploadedFiles.get(mediaId);
+  if (!entry) return;
+  castUploadedFiles.delete(mediaId);
+  fs.promises.unlink(entry.filePath).catch(() => {});
+}
+
+function cleanupCastRoom(code: string): void {
+  const room = castRooms.get(code);
+  if (!room) return;
+  for (const mediaId of room.uploadedMediaIds) {
+    cleanupUploadedMediaFile(mediaId);
+  }
+  room.uploadedMediaIds.clear();
+  castRooms.delete(code);
+}
+
+function broadcastRoomPresence(room: CastRoom): void {
+  const phoneCount = room.phones.size;
+  const tvOnline = Boolean(room.tvSocket && room.tvSocket.readyState === WebSocket.OPEN);
+  const payload = {
+    type: 'room:presence',
+    code: room.code,
+    tvOnline,
+    tvName: room.tvName,
+    phoneCount,
+  };
+  safeSendWs(room.tvSocket, payload);
+  for (const { socket } of room.phones.values()) {
+    safeSendWs(socket, payload);
+  }
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [code, room] of castRooms.entries()) {
+    const tvAlive = Boolean(room.tvSocket && room.tvSocket.readyState === WebSocket.OPEN);
+    if (!tvAlive && room.phones.size === 0 && now - room.lastActivityAt > 5 * 60 * 1000) {
+      cleanupCastRoom(code);
+    } else if (now - room.lastActivityAt > CAST_ROOM_TTL_MS) {
+      cleanupCastRoom(code);
+    }
+  }
+}, 5 * 60 * 1000).unref();
 
 /**
  * Resolves DNS to verify the target hostname does not resolve to a private,
@@ -621,6 +749,165 @@ async function startServer() {
     }
   });
 
+  // 6. Xalam Cast: Check room status, stream local phone videos via HTTP 206 Range relay
+  app.post('/api/cast/rooms/:code/upload', (req, res) => {
+    const code = String(req.params.code || '').replace(/\D/g, '').slice(0, 6);
+    const room = castRooms.get(code);
+    if (!room || !room.tvSocket || room.tvSocket.readyState !== WebSocket.OPEN) {
+      return res.status(404).json({ error: 'Aucune TV connectée sur ce code Xalam Cast.' });
+    }
+    if (!room.phones.has(String(req.headers['x-cast-client'] || ''))) {
+      return res.status(403).json({ error: 'Reconnectez votre téléphone à la TV avant d’envoyer une vidéo.' });
+    }
+
+    const rawType = String(req.headers['content-type'] || 'video/mp4').split(';')[0].trim().toLowerCase();
+    const contentType =
+      rawType.startsWith('video/') || rawType === 'application/octet-stream' ? rawType : 'video/mp4';
+
+    const rawNameHeader = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : 'video.mp4';
+    let decodedName = 'video.mp4';
+    try {
+      decodedName = decodeURIComponent(rawNameHeader);
+    } catch {
+      decodedName = rawNameHeader;
+    }
+    const safeFilename = decodedName.replace(/[^\w.\- ()\u00C0-\u024F]/g, '').slice(0, 120) || 'video.mp4';
+
+    const contentLengthHeader = Number(req.headers['content-length'] || 0);
+    if (Number.isFinite(contentLengthHeader) && contentLengthHeader > MAX_CAST_UPLOAD_BYTES) {
+      return res.status(413).json({
+        error: 'Fichier trop volumineux pour le relais HTTP (max 30 Mo). Utilisez le mode Direct Wi-Fi P2P (taille illimitée).',
+      });
+    }
+
+    const mediaId = crypto.randomUUID();
+    const filePath = path.join(os.tmpdir(), `xalam-cast-${mediaId}.bin`);
+    const writeStream = fs.createWriteStream(filePath);
+    let writtenBytes = 0;
+    let aborted = false;
+
+    req.on('data', (chunk: Buffer) => {
+      if (aborted) return;
+      writtenBytes += chunk.byteLength;
+      if (writtenBytes > MAX_CAST_UPLOAD_BYTES) {
+        aborted = true;
+        writeStream.destroy();
+        fs.promises.unlink(filePath).catch(() => {});
+        if (!res.headersSent) {
+          res.status(413).json({
+            error: 'Fichier dépassant la limite de 30 Mo. Utilisez le mode Direct Wi-Fi P2P.',
+          });
+        }
+        req.destroy();
+        return;
+      }
+      if (!writeStream.write(chunk)) {
+        req.pause();
+        writeStream.once('drain', () => req.resume());
+      }
+    });
+
+    req.on('end', () => {
+      if (aborted) return;
+      writeStream.end(() => {
+        if (writtenBytes === 0) {
+          fs.promises.unlink(filePath).catch(() => {});
+          if (!res.headersSent) {
+            res.status(400).json({ error: 'Fichier vidéo vide.' });
+          }
+          return;
+        }
+        // Keep only the 2 most recent uploaded files per room to stay lean on disk
+        if (room.uploadedMediaIds.size >= 2) {
+          const oldest = room.uploadedMediaIds.values().next().value;
+          if (oldest) {
+            room.uploadedMediaIds.delete(oldest);
+            cleanupUploadedMediaFile(oldest);
+          }
+        }
+        const entry: CastUploadedFile = {
+          mediaId,
+          roomCode: code,
+          filePath,
+          filename: safeFilename,
+          contentType,
+          size: writtenBytes,
+          createdAt: Date.now(),
+        };
+        castUploadedFiles.set(mediaId, entry);
+        room.uploadedMediaIds.add(mediaId);
+        room.lastActivityAt = Date.now();
+        if (!res.headersSent) {
+          res.json({
+            mediaId,
+            streamUrl: `/api/cast/media/${mediaId}`,
+            filename: safeFilename,
+            contentType,
+            size: writtenBytes,
+          });
+        }
+      });
+    });
+
+    req.on('error', () => {
+      aborted = true;
+      writeStream.destroy();
+      fs.promises.unlink(filePath).catch(() => {});
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Erreur pendant le transfert de la vidéo.' });
+      }
+    });
+  });
+
+  app.get('/api/cast/media/:mediaId', (req, res) => {
+    const mediaId = String(req.params.mediaId || '');
+    if (!/^[a-f0-9-]{8,64}$/i.test(mediaId)) {
+      return res.status(400).end();
+    }
+    const entry = castUploadedFiles.get(mediaId);
+    if (!entry || !fs.existsSync(entry.filePath)) {
+      return res.status(404).json({ error: 'Média cast expiré ou introuvable.' });
+    }
+
+    const totalSize = entry.size;
+    const rangeHeader = req.headers.range;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', entry.contentType);
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (rangeHeader) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (!match) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+      const requestedEnd = match[2] ? Number.parseInt(match[2], 10) : totalSize - 1;
+      const end = Math.min(requestedEnd, totalSize - 1);
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= totalSize) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const chunkSize = end - start + 1;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(chunkSize));
+      const stream = fs.createReadStream(entry.filePath, { start, end });
+      stream.on('error', () => res.end());
+      stream.pipe(res);
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Length', String(totalSize));
+    const stream = fs.createReadStream(entry.filePath);
+    stream.on('error', () => res.end());
+    stream.pipe(res);
+  });
+
+  // Watch together rooms (/api/watch-ws)
+  const watchRooms = registerWatchRooms(app);
+
   // Mount Vite dev middleware or serve production static bundle
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
@@ -654,7 +941,290 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  // Real-time WebSocket signaling & remote control server for Xalam Cast (/api/cast-ws)
+  const server = http.createServer(app);
+  const castWss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
+
+  server.on('upgrade', (request, socket, head) => {
+    const urlPath = (request.url || '').split('?')[0];
+    if (urlPath === '/api/cast-ws') {
+      castWss.handleUpgrade(request, socket, head, (ws) => {
+        castWss.emit('connection', ws, request);
+      });
+    } else if (!watchRooms.handleUpgrade(request, socket, head)) {
+      socket.destroy();
+    }
+  });
+
+  castWss.on('connection', (ws, request) => {
+    const ip = String(request.headers['x-forwarded-for'] || request.socket.remoteAddress || '')
+      .split(',')
+      .pop()!
+      .trim();
+    let joinedCode: string | null = null;
+    let clientRole: 'tv' | 'phone' | null = null;
+    const clientId = crypto.randomUUID().slice(0, 12);
+
+    ws.on('message', (rawData) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(String(rawData)) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = typeof msg.type === 'string' ? msg.type : '';
+      if (type === 'ping') {
+        safeSendWs(ws, { type: 'pong', ts: Date.now() });
+        return;
+      }
+
+      if (type === 'tv:register') {
+        const requested = typeof msg.code === 'string' ? msg.code.replace(/\D/g, '').slice(0, 6) : '';
+        const tvName =
+          typeof msg.tvName === 'string' && msg.tvName.trim()
+            ? msg.tvName.trim().slice(0, 60)
+            : 'Ma TV Xalam Pro';
+
+        const existing = castRooms.get(requested);
+        const mayUse = requested.length === 6 && (!existing || existing.tvToken === msg.tvToken);
+        const code = mayUse ? requested : generateCastRoomCode();
+        let room = castRooms.get(code);
+        if (!room) {
+          room = {
+            code,
+            tvSocket: ws,
+            tvToken: crypto.randomUUID(),
+            tvName,
+            phones: new Map(),
+            activeMedia: null,
+            uploadedMediaIds: new Set(),
+            lastActivityAt: Date.now(),
+          };
+          castRooms.set(code, room);
+        } else {
+          room.tvSocket = ws;
+          room.tvName = tvName;
+          room.lastActivityAt = Date.now();
+        }
+
+        joinedCode = code;
+        clientRole = 'tv';
+        safeSendWs(ws, {
+          type: 'room:ready',
+          code,
+          tvToken: room.tvToken,
+          tvName: room.tvName,
+          phoneCount: room.phones.size,
+          activeMedia: room.activeMedia,
+        });
+        broadcastRoomPresence(room);
+        return;
+      }
+
+      if (type === 'phone:join') {
+        const code = typeof msg.code === 'string' ? msg.code.replace(/\D/g, '').slice(0, 6) : '';
+        const phoneName =
+          typeof msg.phoneName === 'string' && msg.phoneName.trim()
+            ? msg.phoneName.trim().slice(0, 60)
+            : 'Téléphone';
+        if (castFailureCount(ip) >= 40) {
+          safeSendWs(ws, { type: 'room:error', message: 'Trop de codes erronés. Réessayez dans 10 minutes.' });
+          return;
+        }
+        const room = castRooms.get(code);
+        if (!room || !room.tvSocket || room.tvSocket.readyState !== WebSocket.OPEN) {
+          castFailureCount(ip, 1);
+          safeSendWs(ws, {
+            type: 'room:error',
+            message: 'Code TV introuvable ou hors ligne. Ouvrez « Cast TV → Récepteur TV » sur votre téléviseur.',
+          });
+          return;
+        }
+
+        // Detach from any previous room cleanly
+        if (joinedCode && joinedCode !== code) {
+          const prev = castRooms.get(joinedCode);
+          if (prev) {
+            prev.phones.delete(clientId);
+            broadcastRoomPresence(prev);
+          }
+        }
+
+        joinedCode = code;
+        clientRole = 'phone';
+        room.phones.set(clientId, { socket: ws, name: phoneName });
+        room.lastActivityAt = Date.now();
+
+        safeSendWs(ws, {
+          type: 'room:joined',
+          code: room.code,
+          clientId,
+          tvName: room.tvName,
+          tvOnline: true,
+          phoneCount: room.phones.size,
+          activeMedia: publicMedia(room.activeMedia),
+        });
+        broadcastRoomPresence(room);
+        return;
+      }
+
+      if (!joinedCode) return;
+      const room = castRooms.get(joinedCode);
+      if (!room) return;
+      room.lastActivityAt = Date.now();
+
+      if (type === 'cast:load' && clientRole === 'phone') {
+        const rawMedia = (msg.media && typeof msg.media === 'object' ? msg.media : {}) as Record<string, unknown>;
+        const mode =
+          rawMedia.mode === 'webrtc' || rawMedia.mode === 'upload' ? rawMedia.mode : 'url';
+        const mediaKind =
+          rawMedia.mediaKind === 'hls' ||
+          rawMedia.mediaKind === 'embed' ||
+          rawMedia.mediaKind === 'webrtc'
+            ? rawMedia.mediaKind
+            : 'video';
+        const url = typeof rawMedia.url === 'string' ? rawMedia.url.trim().slice(0, 2000) : undefined;
+        if (mode !== 'webrtc' && (!url || (!/^https?:\/\//i.test(url) && !url.startsWith('/api/cast/media/')))) {
+          safeSendWs(ws, { type: 'room:error', message: 'Lien vidéo invalide.' });
+          return;
+        }
+
+        const nextMedia: CastMediaState = {
+          id: crypto.randomUUID().slice(0, 12),
+          mode,
+          url,
+          title:
+            typeof rawMedia.title === 'string' && rawMedia.title.trim()
+              ? rawMedia.title.trim().slice(0, 160)
+              : 'Vidéo envoyée depuis le téléphone',
+          subtitle:
+            typeof rawMedia.subtitle === 'string' ? rawMedia.subtitle.trim().slice(0, 160) : undefined,
+          poster:
+            typeof rawMedia.poster === 'string' && /^https?:\/\//i.test(rawMedia.poster.trim())
+              ? rawMedia.poster.trim().slice(0, 800)
+              : undefined,
+          mediaKind,
+          currentTime:
+            typeof rawMedia.currentTime === 'number' && Number.isFinite(rawMedia.currentTime)
+              ? Math.max(0, rawMedia.currentTime)
+              : 0,
+          duration:
+            typeof rawMedia.duration === 'number' && Number.isFinite(rawMedia.duration)
+              ? Math.max(0, rawMedia.duration)
+              : 0,
+          isPlaying: true,
+          isMuted: false,
+          volume: 0.9,
+          updatedAt: Date.now(),
+        };
+
+        room.activeMedia = nextMedia;
+        safeSendWs(room.tvSocket, { type: 'cast:load', media: nextMedia, fromClientId: clientId });
+        for (const { socket } of room.phones.values()) {
+          safeSendWs(socket, { type: 'cast:media_updated', media: publicMedia(nextMedia) });
+        }
+        return;
+      }
+
+      if (type === 'cast:command' && clientRole === 'phone') {
+        const command = typeof msg.command === 'string' ? msg.command : '';
+        const allowed = new Set([
+          'play',
+          'pause',
+          'toggle',
+          'seek',
+          'seekBy',
+          'volume',
+          'mute',
+          'stop',
+          'fullscreen',
+        ]);
+        if (!allowed.has(command)) return;
+        if (command === 'stop') {
+          room.activeMedia = null;
+        }
+        safeSendWs(room.tvSocket, {
+          type: 'cast:command',
+          command,
+          value: msg.value,
+          fromClientId: clientId,
+        });
+        if (command === 'stop') {
+          for (const { socket } of room.phones.values()) {
+            safeSendWs(socket, { type: 'cast:media_updated', media: null });
+          }
+        }
+        return;
+      }
+
+      if (type === 'tv:state' && clientRole === 'tv') {
+        const rawState = (msg.state && typeof msg.state === 'object' ? msg.state : {}) as Record<string, unknown>;
+        if (room.activeMedia) {
+          if (typeof rawState.isPlaying === 'boolean') room.activeMedia.isPlaying = rawState.isPlaying;
+          if (typeof rawState.currentTime === 'number' && Number.isFinite(rawState.currentTime)) {
+            room.activeMedia.currentTime = Math.max(0, rawState.currentTime);
+          }
+          if (typeof rawState.duration === 'number' && Number.isFinite(rawState.duration)) {
+            room.activeMedia.duration = Math.max(0, rawState.duration);
+          }
+          if (typeof rawState.volume === 'number' && Number.isFinite(rawState.volume)) {
+            room.activeMedia.volume = Math.min(1, Math.max(0, rawState.volume));
+          }
+          if (typeof rawState.isMuted === 'boolean') room.activeMedia.isMuted = rawState.isMuted;
+          room.activeMedia.updatedAt = Date.now();
+        }
+        if (rawState.stopped === true) {
+          room.activeMedia = null;
+        }
+        for (const { socket } of room.phones.values()) {
+          safeSendWs(socket, {
+            type: 'tv:state',
+            state: rawState,
+            activeMedia: publicMedia(room.activeMedia),
+          });
+        }
+        return;
+      }
+
+      if (type === 'webrtc:signal') {
+        const signal = msg.signal;
+        if (!signal || typeof signal !== 'object') return;
+        if (clientRole === 'phone') {
+          safeSendWs(room.tvSocket, {
+            type: 'webrtc:signal',
+            fromClientId: clientId,
+            signal,
+          });
+        } else if (clientRole === 'tv') {
+          const targetId = typeof msg.targetClientId === 'string' ? msg.targetClientId : '';
+          const target = targetId ? room.phones.get(targetId) : room.phones.values().next().value;
+          safeSendWs(target?.socket, {
+            type: 'webrtc:signal',
+            fromClientId: 'tv',
+            signal,
+          });
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      if (!joinedCode) return;
+      const room = castRooms.get(joinedCode);
+      if (!room) return;
+      if (clientRole === 'tv' && room.tvSocket === ws) {
+        room.tvSocket = null;
+        room.lastActivityAt = Date.now();
+        broadcastRoomPresence(room);
+      } else if (clientRole === 'phone') {
+        room.phones.delete(clientId);
+        room.lastActivityAt = Date.now();
+        broadcastRoomPresence(room);
+      }
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Xalam Pro server running at http://0.0.0.0:${PORT}`);
   });
 }

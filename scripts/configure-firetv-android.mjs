@@ -101,6 +101,13 @@ if (!manifest.includes('android.intent.category.LEANBACK_LAUNCHER')) {
   );
 }
 
+if (!manifest.includes('android.intent.action.SEND')) {
+  manifest = manifest.replace(
+    /<\/intent-filter>/,
+    `</intent-filter>\n            <intent-filter>\n                <action android:name="android.intent.action.SEND" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <data android:mimeType="text/plain" />\n            </intent-filter>`
+  );
+}
+
 if (!manifest.includes('XalamNativePlayerActivity')) {
   manifest = manifest.replace(
     /<\/application>/,
@@ -918,24 +925,69 @@ public class XalamNativeBridge {
 `;
   fs.writeFileSync(path.join(javaPkgDir, 'XalamNativeBridge.java'), nativeBridgeJava, 'utf8');
 
-  // 4d. MainActivity.java wired with XalamNativeBridge
+  // 4d. MainActivity.java wired with XalamNativeBridge + Android Share Sheet ("Partager vers Xalam Cast")
   const fireTvMainActivity = `${pkgLine}
 
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends BridgeActivity {
     private boolean nativeBridgeAttached = false;
+    private String pendingSharedUrl = null;
+    private String pendingSharedTitle = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         // Empêche la mise en veille de la Fire TV pendant un match en direct
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        extractShareIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        extractShareIntent(intent);
+        deliverPendingShareToWebView();
+    }
+
+    private void extractShareIntent(Intent intent) {
+        if (intent == null) return;
+        if (Intent.ACTION_SEND.equals(intent.getAction()) && "text/plain".equals(intent.getType())) {
+            String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+            String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+            if (sharedText != null && !sharedText.trim().isEmpty()) {
+                Matcher m = Pattern.compile("https?://\\\\S+").matcher(sharedText);
+                pendingSharedUrl = m.find() ? m.group() : sharedText.trim();
+                pendingSharedTitle = subject != null ? subject.trim() : "";
+            }
+        }
+    }
+
+    private void deliverPendingShareToWebView() {
+        if (pendingSharedUrl == null || this.bridge == null || this.bridge.getWebView() == null) return;
+        final String shareUrl = pendingSharedUrl;
+        final String shareTitle = pendingSharedTitle != null ? pendingSharedTitle : "";
+        pendingSharedUrl = null;
+        pendingSharedTitle = null;
+        WebView webView = this.bridge.getWebView();
+        webView.postDelayed(() -> {
+            String base = webView.getUrl();
+            if (base == null || base.isEmpty()) return;
+            String cleanBase = base.split("\\\\?")[0];
+            String target = cleanBase + "?shareUrl=" + Uri.encode(shareUrl)
+                + (shareTitle.isEmpty() ? "" : "&shareTitle=" + Uri.encode(shareTitle));
+            webView.loadUrl(target);
+        }, 450);
     }
 
     @Override
@@ -954,6 +1006,7 @@ public class MainActivity extends BridgeActivity {
             webView.setFocusable(true);
             webView.setFocusableInTouchMode(true);
             webView.requestFocus();
+            deliverPendingShareToWebView();
         }
     }
 
