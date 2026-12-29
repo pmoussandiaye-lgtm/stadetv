@@ -23,6 +23,57 @@ import { SPORT_BACKDROPS } from '../data/mediaAssets';
 import { RELIABLE_FALLBACK_HLS } from '../data/worldSportsCatalog';
 import { computeProgramMetrics, formatHourMinute } from '../utils/epgEngine';
 import { isNativeApp } from '../utils/xtreamImport';
+import {
+  computeSeekTarget,
+  cycleAspectMode,
+  cyclePlaybackRate,
+  cycleQualityLevel,
+  cycleSleepTimer,
+  formatAspectLabel,
+  formatPlayerTime,
+  type AspectMode,
+} from '../utils/playerControls';
+
+export interface VideoPlayerPlaybackState {
+  isPlaying: boolean;
+  isMuted: boolean;
+  volume: number;
+  isFullscreen: boolean;
+  playerState: 'loading' | 'playing' | 'paused' | 'fallback' | 'error';
+  currentTime: number;
+  duration: number;
+  seekableStart: number;
+  seekableEnd: number;
+  aspectMode: AspectMode;
+  playbackRate: number;
+  levels: Array<{ index: number; label: string }>;
+  activeLevel: number;
+  audioTracks: Array<{ id: number; label: string }>;
+  activeAudioTrack: number;
+  subtitleTracks: Array<{ id: number; label: string }>;
+  activeSubtitleTrack: number;
+  sleepMinutes: number;
+  sleepRemainingSec: number;
+  canPiP: boolean;
+}
+
+export interface VideoPlayerHandle {
+  togglePlay: () => void;
+  toggleFullscreen: () => void;
+  toggleMute: () => void;
+  setVolume: (vol: number) => void;
+  seekBy: (deltaSeconds: number) => void;
+  seekTo: (seconds: number) => void;
+  jumpToLive: () => void;
+  cycleAspect: () => void;
+  cyclePlaybackRate: () => void;
+  cycleQuality: () => void;
+  cycleAudioTrack: () => void;
+  cycleSubtitleTrack: () => void;
+  cycleSleepTimer: () => void;
+  togglePiP: () => void;
+  retry: () => void;
+}
 
 interface VideoPlayerProps {
   channel: SportsChannel | null;
@@ -39,9 +90,10 @@ interface VideoPlayerProps {
   replayProgressSeconds: number;
   onSaveReplayProgress: (replayId: string, seconds: number) => void;
   tvMode: boolean;
+  compactTv?: boolean;
+  controlRef?: React.MutableRefObject<VideoPlayerHandle | null>;
+  onPlaybackStateChange?: (state: VideoPlayerPlaybackState) => void;
 }
-
-type AspectMode = 'contain' | 'cover' | 'fill';
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   channel,
@@ -58,6 +110,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   replayProgressSeconds,
   onSaveReplayProgress,
   tvMode,
+  compactTv = false,
+  controlRef,
+  onPlaybackStateChange,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -82,8 +137,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [seekableStart, setSeekableStart] = useState(0);
+  const [seekableEnd, setSeekableEnd] = useState(0);
   const [usingFallbackStream, setUsingFallbackStream] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+  const [osdVisible, setOsdVisible] = useState(true);
+  const osdTimerRef = useRef<number | null>(null);
+
+  const pokeOsd = () => {
+    setOsdVisible(true);
+    if (osdTimerRef.current) {
+      window.clearTimeout(osdTimerRef.current);
+      osdTimerRef.current = null;
+    }
+    if (isFullscreen && isPlaying && playerState !== 'error' && playerState !== 'loading') {
+      osdTimerRef.current = window.setTimeout(() => {
+        setOsdVisible(false);
+      }, 4500);
+    }
+  };
+
+  useEffect(() => {
+    pokeOsd();
+    return () => {
+      if (osdTimerRef.current) {
+        window.clearTimeout(osdTimerRef.current);
+      }
+    };
+  }, [isFullscreen, isPlaying, playerState, channel?.id, replayItem?.id]);
 
   const activeTitle = replayItem ? replayItem.title : channel?.name || 'Sélectionnez une chaîne';
   const activeUrl = replayItem ? replayItem.streamUrl : channel?.streamUrl || '';
@@ -101,6 +182,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setActiveSubtitleTrack(-1);
     setPlaybackRate(1);
     setSleepPausedNotice(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setSeekableStart(0);
+    setSeekableEnd(0);
   }, [activeUrl, replayItem?.id, channel?.id]);
 
   useEffect(() => {
@@ -179,7 +264,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: !replayItem,
-        backBufferLength: 30,
+        backBufferLength: 60,
         manifestLoadingTimeOut: 7000,
         fragLoadingTimeOut: 7000,
       });
@@ -279,6 +364,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setCurrentTime(video.currentTime || 0);
       if (Number.isFinite(video.duration)) {
         setDuration(video.duration);
+      } else {
+        setDuration(0);
+      }
+      if (video.seekable && video.seekable.length > 0) {
+        const s = video.seekable.start(0);
+        const e = video.seekable.end(video.seekable.length - 1);
+        setSeekableStart(Number.isFinite(s) ? s : 0);
+        setSeekableEnd(Number.isFinite(e) ? e : 0);
+      } else {
+        setSeekableStart(0);
+        setSeekableEnd(0);
       }
       if (replayItem && video.currentTime > 5 && Math.floor(video.currentTime) % 5 === 0) {
         onSaveReplayProgress(replayItem.id, Math.floor(video.currentTime));
@@ -331,17 +427,54 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const onMediaKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      const video = videoRef.current;
+      if (!video) return;
+
       if (e.key === 'MediaPlayPause') {
         e.preventDefault();
-        const video = videoRef.current;
-        if (!video) return;
+        pokeOsd();
         if (video.paused) video.play().catch(() => {});
         else video.pause();
+        return;
+      }
+
+      if (e.key === 'MediaFastForward') {
+        e.preventDefault();
+        pokeOsd();
+        seekBy(15);
+        return;
+      }
+
+      if (e.key === 'MediaRewind') {
+        e.preventDefault();
+        pokeOsd();
+        seekBy(-15);
+        return;
+      }
+
+      if (document.fullscreenElement) {
+        pokeOsd();
+        if (e.key === ' ') {
+          e.preventDefault();
+          togglePlay();
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          seekBy(-15);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          seekBy(15);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          handleVolumeChange(Math.min(1, Number((volume + 0.1).toFixed(2))));
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          handleVolumeChange(Math.max(0, Number((volume - 0.1).toFixed(2))));
+        }
       }
     };
     window.addEventListener('keydown', onMediaKey);
     return () => window.removeEventListener('keydown', onMediaKey);
-  }, []);
+  });
 
   const handleSleepTimerChange = (minutes: number) => {
     setSleepMinutes(minutes);
@@ -413,16 +546,52 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const seekBy = (delta: number) => {
     const video = videoRef.current;
-    if (!video || !Number.isFinite(video.duration)) return;
-    video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + delta));
+    if (!video) return;
+    const seekableWindow =
+      video.seekable && video.seekable.length > 0
+        ? {
+            start: video.seekable.start(0),
+            end: video.seekable.end(video.seekable.length - 1),
+          }
+        : null;
+    const target = computeSeekTarget(video.currentTime, delta, video.duration, seekableWindow);
+    if (target === null) return;
+    try {
+      video.currentTime = target;
+      setCurrentTime(target);
+    } catch {
+      // Ignore seek errors on unbuffered streams
+    }
+  };
+
+  const seekTo = (seconds: number) => {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(seconds)) return;
+    try {
+      video.currentTime = Math.max(0, seconds);
+      setCurrentTime(Math.max(0, seconds));
+    } catch {
+      // Ignore seek error
+    }
+  };
+
+  const jumpToLive = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.seekable && video.seekable.length > 0) {
+      const liveEdge = video.seekable.end(video.seekable.length - 1);
+      if (Number.isFinite(liveEdge)) {
+        video.currentTime = Math.max(0, liveEdge - 0.5);
+        setCurrentTime(video.currentTime);
+      }
+    }
+    if (video.paused) {
+      video.play().catch(() => {});
+    }
   };
 
   const handleSeekBar = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = Number(e.target.value);
-    if (videoRef.current && Number.isFinite(val)) {
-      videoRef.current.currentTime = val;
-      setCurrentTime(val);
-    }
+    seekTo(Number(e.target.value));
   };
 
   const toggleFullscreen = async () => {
@@ -454,17 +623,114 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const cycleAspect = () => {
-    setAspectMode((prev) => (prev === 'contain' ? 'cover' : prev === 'cover' ? 'fill' : 'contain'));
+    setAspectMode((prev) => cycleAspectMode(prev));
   };
 
-  const formatTimer = (secs: number) => {
-    if (!Number.isFinite(secs) || secs < 0) return '00:00';
-    const h = Math.floor(secs / 3600);
-    const m = Math.floor((secs % 3600) / 60);
-    const s = Math.floor(secs % 60);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  const handleCyclePlaybackRate = () => {
+    handleRateChange(cyclePlaybackRate(playbackRate));
   };
+
+  const handleCycleQuality = () => {
+    handleLevelChange(cycleQualityLevel(activeLevel, levels));
+  };
+
+  const handleCycleAudioTrack = () => {
+    if (audioTracks.length <= 1) return;
+    const pos = audioTracks.findIndex((t) => t.id === activeAudioTrack);
+    const next = audioTracks[(pos + 1) % audioTracks.length];
+    handleAudioTrackChange(next.id);
+  };
+
+  const handleCycleSubtitleTrack = () => {
+    if (subtitleTracks.length === 0) return;
+    if (activeSubtitleTrack < 0) {
+      handleSubtitleTrackChange(subtitleTracks[0].id);
+      return;
+    }
+    const pos = subtitleTracks.findIndex((t) => t.id === activeSubtitleTrack);
+    if (pos < 0 || pos === subtitleTracks.length - 1) {
+      handleSubtitleTrackChange(-1);
+    } else {
+      handleSubtitleTrackChange(subtitleTracks[pos + 1].id);
+    }
+  };
+
+  const handleCycleSleepTimer = () => {
+    handleSleepTimerChange(cycleSleepTimer(sleepMinutes));
+  };
+
+  useEffect(() => {
+    if (!controlRef) return;
+    controlRef.current = {
+      togglePlay,
+      toggleFullscreen,
+      toggleMute,
+      setVolume: handleVolumeChange,
+      seekBy,
+      seekTo,
+      jumpToLive,
+      cycleAspect,
+      cyclePlaybackRate: handleCyclePlaybackRate,
+      cycleQuality: handleCycleQuality,
+      cycleAudioTrack: handleCycleAudioTrack,
+      cycleSubtitleTrack: handleCycleSubtitleTrack,
+      cycleSleepTimer: handleCycleSleepTimer,
+      togglePiP,
+      retry: () => setRetryCount((n) => n + 1),
+    };
+    return () => {
+      controlRef.current = null;
+    };
+  });
+
+  const canPiP = typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
+
+  useEffect(() => {
+    onPlaybackStateChange?.({
+      isPlaying,
+      isMuted,
+      volume,
+      isFullscreen,
+      playerState,
+      currentTime,
+      duration,
+      seekableStart,
+      seekableEnd,
+      aspectMode,
+      playbackRate,
+      levels,
+      activeLevel,
+      audioTracks,
+      activeAudioTrack,
+      subtitleTracks,
+      activeSubtitleTrack,
+      sleepMinutes,
+      sleepRemainingSec,
+      canPiP,
+    });
+  }, [
+    isPlaying,
+    isMuted,
+    volume,
+    isFullscreen,
+    playerState,
+    currentTime,
+    duration,
+    seekableStart,
+    seekableEnd,
+    aspectMode,
+    playbackRate,
+    levels,
+    activeLevel,
+    audioTracks,
+    activeAudioTrack,
+    subtitleTracks,
+    activeSubtitleTrack,
+    sleepMinutes,
+    sleepRemainingSec,
+    canPiP,
+    onPlaybackStateChange,
+  ]);
 
   const epgMetrics = currentProgram ? computeProgramMetrics(currentProgram) : null;
   const objectFitClass =
@@ -475,12 +741,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   return (
     <section
       aria-label="Lecteur vidéo intégré"
-      className="flex flex-col border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316]"
+      className={
+        compactTv
+          ? 'w-full h-full flex flex-col bg-black'
+          : 'flex flex-col border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316]'
+      }
     >
       {/* 16:9 Studio Broadcast Monitor */}
       <div
         ref={containerRef}
-        className="relative w-full aspect-video bg-black overflow-hidden select-none"
+        onMouseMove={pokeOsd}
+        onTouchStart={pokeOsd}
+        onFocusCapture={pokeOsd}
+        className={
+          compactTv
+            ? 'relative w-full h-full bg-black overflow-hidden select-none'
+            : 'relative w-full aspect-video bg-black overflow-hidden select-none'
+        }
       >
         <img
           src={backdropSrc}
@@ -493,12 +770,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ref={videoRef}
           playsInline
           muted={isMuted}
-          onClick={togglePlay}
+          onClick={() => {
+            pokeOsd();
+            togglePlay();
+          }}
+          onDoubleClick={toggleFullscreen}
           className={`relative z-10 w-full h-full ${objectFitClass} cursor-pointer`}
         />
 
         {/* Minimal Broadcast Monitor Top Overlay */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 px-4 py-3 bg-gradient-to-b from-black/80 via-black/30 to-transparent text-white">
+        <div
+          className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 px-4 py-3 bg-gradient-to-b from-black/80 via-black/30 to-transparent text-white transition-opacity duration-200 ${
+            isFullscreen && !osdVisible ? 'opacity-0' : 'opacity-100'
+          }`}
+        >
           <div className="min-w-0 flex items-center gap-3">
             {replayItem ? (
               <span className="font-mono-num text-[11px] font-semibold tracking-wider text-amber-400 whitespace-nowrap shrink-0">
@@ -520,6 +805,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             {replayItem && (
               <button
                 type="button"
+                tabIndex={-1}
                 onClick={onExitReplay}
                 className="px-3 py-1 text-xs font-medium bg-white/15 hover:bg-white/25 text-white transition-colors whitespace-nowrap"
               >
@@ -536,7 +822,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
         {/* Center Buffering / Error / Play Gate */}
         {(playerState === 'loading' || playerState === 'error' || !isPlaying) && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/50 px-4 text-center text-white">
+          <div className="pointer-events-none absolute inset-x-0 top-0 bottom-24 z-20 flex flex-col items-center justify-center gap-3 bg-black/40 px-4 text-center text-white">
             {playerState === 'loading' ? (
               <div className="flex flex-col items-center gap-2">
                 <RefreshCw className="w-7 h-7 animate-spin text-[#D9381E]" />
@@ -545,11 +831,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </p>
               </div>
             ) : playerState === 'error' ? (
-              <div className="flex flex-col items-center gap-3 max-w-md">
+              <div className="pointer-events-auto flex flex-col items-center gap-3 max-w-md">
                 <ShieldAlert className="w-8 h-8 text-amber-400" />
                 <p className="text-sm text-white/90">{statusMessage}</p>
                 <button
                   type="button"
+                  tabIndex={-1}
                   onClick={() => setRetryCount((n) => n + 1)}
                   className="px-4 py-2 text-xs font-semibold bg-[#D9381E] hover:bg-[#c23018] text-white transition-colors"
                 >
@@ -559,9 +846,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             ) : (
               <button
                 type="button"
+                tabIndex={-1}
                 onClick={togglePlay}
                 aria-label="Lancer la lecture"
-                className="flex items-center justify-center w-14 h-14 bg-[#D9381E] hover:bg-[#c23018] text-white transition-transform active:scale-95"
+                className="pointer-events-auto flex items-center justify-center w-14 h-14 bg-[#D9381E] hover:bg-[#c23018] text-white transition-transform active:scale-95"
               >
                 <Play className="w-6 h-6 fill-current ml-0.5" />
               </button>
@@ -569,234 +857,386 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         )}
 
-        {/* Bottom Hardware Control Strip */}
-        <div className="absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent pt-8 pb-2.5 px-3 sm:px-4 text-white">
-          {(replayItem || (duration > 0 && Number.isFinite(duration))) && (
-            <div className="flex items-center gap-3 mb-2">
-              <span className="text-[11px] font-mono-num text-white/75 w-11 text-right">
-                {formatTimer(currentTime)}
-              </span>
-              <input
-                type="range"
-                aria-label="Position de lecture"
-                min={0}
-                max={duration > 0 ? duration : 100}
-                step={1}
-                value={Math.min(currentTime, duration || 100)}
-                onChange={handleSeekBar}
-                className="flex-1 h-1 accent-[#D9381E] cursor-pointer bg-white/25"
-              />
-              <span className="text-[11px] font-mono-num text-white/75 w-11">
-                {formatTimer(duration)}
-              </span>
-            </div>
-          )}
+        {/* Complete In-Player Hardware Control Strip (Embedded TV + Fullscreen) */}
+        {(() => {
+          let pIdx = 0;
+          const nextPlayerIndex = () => pIdx++;
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={togglePlay}
-                aria-label={isPlaying ? 'Mettre en pause' : 'Lire'}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/15 transition-colors"
-              >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current" />}
-              </button>
+          const hasFiniteDuration = Number.isFinite(duration) && duration > 0;
+          const isVodTimeline = Boolean(replayItem) && hasFiniteDuration;
+          const liveEnd =
+            seekableEnd > seekableStart
+              ? seekableEnd
+              : hasFiniteDuration
+                ? duration
+                : 0;
+          const liveStart = seekableEnd > seekableStart ? seekableStart : 0;
+          const hasLiveSeekWindow = !replayItem && liveEnd - liveStart > 4;
+          const showTimeline = Boolean(isVodTimeline || hasLiveSeekWindow);
+          const sliderMin = isVodTimeline ? 0 : liveStart;
+          const sliderMax = isVodTimeline ? duration : Math.max(liveEnd, liveStart + 1);
+          const sliderVal = Math.max(sliderMin, Math.min(sliderMax, currentTime || sliderMin));
+          const behindLiveSec = hasLiveSeekWindow
+            ? Math.max(0, Math.round(liveEnd - currentTime))
+            : 0;
 
-              {!replayItem && (
-                <>
-                  <button
-                    type="button"
-                    onClick={onPrevChannel}
-                    aria-label="Chaîne précédente"
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/15 transition-colors"
-                  >
-                    <ChevronLeft className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onNextChannel}
-                    aria-label="Chaîne suivante"
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/15 transition-colors"
-                  >
-                    <ChevronRight className="w-5 h-5" />
-                  </button>
-                </>
+          const activeLevelLabel =
+            activeLevel < 0
+              ? 'Auto'
+              : levels.find((l) => l.index === activeLevel)?.label || 'Auto';
+          const activeAudioLabel =
+            audioTracks.find((t) => t.id === activeAudioTrack)?.label || 'Audio';
+          const activeSubLabel =
+            activeSubtitleTrack < 0
+              ? 'ST: Off'
+              : subtitleTracks.find((s) => s.id === activeSubtitleTrack)?.label || 'ST';
+          const sleepLabel =
+            sleepRemainingSec > 0
+              ? `Veille ${Math.ceil(sleepRemainingSec / 60)}m`
+              : sleepMinutes > 0
+                ? `Veille ${sleepMinutes}m`
+                : 'Veille';
+
+          const hideBar = isFullscreen && !osdVisible;
+
+          return (
+            <div
+              data-testid="video-player-controls"
+              className={`absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/80 to-transparent pt-8 pb-2.5 px-3 sm:px-4 text-white space-y-1.5 transition-opacity duration-200 ${
+                hideBar ? 'opacity-0 pointer-events-none' : 'opacity-100'
+              }`}
+            >
+              {/* Timeline / Seek Progress Bar (VOD, Replay & Live Timeshift) */}
+              {showTimeline && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-mono-num text-white/85 shrink-0 min-w-[44px] text-right">
+                    {isVodTimeline
+                      ? formatPlayerTime(currentTime)
+                      : behindLiveSec > 5
+                        ? `-${formatPlayerTime(behindLiveSec)}`
+                        : 'DIRECT'}
+                  </span>
+                  <input
+                    type="range"
+                    tabIndex={-1}
+                    aria-label="Position de lecture"
+                    min={sliderMin}
+                    max={sliderMax}
+                    step={1}
+                    value={sliderVal}
+                    onChange={handleSeekBar}
+                    className="flex-1 h-1.5 accent-[#D9381E] cursor-pointer bg-white/25"
+                  />
+                  {isVodTimeline ? (
+                    <span className="text-[11px] font-mono-num text-white/75 shrink-0 min-w-[44px]">
+                      {formatPlayerTime(duration)}
+                    </span>
+                  ) : behindLiveSec > 5 ? (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label="Revenir au direct"
+                      onClick={jumpToLive}
+                      className="px-2 py-0.5 text-[10px] font-mono-num font-bold bg-[#D9381E] hover:bg-[#b82d16] text-white shrink-0 transition-colors"
+                    >
+                      DIRECT
+                    </button>
+                  ) : (
+                    <span className="text-[10px] font-mono-num font-bold text-[#F04E32] shrink-0">
+                      LIVE
+                    </span>
+                  )}
+                </div>
               )}
 
-              {replayItem && (
-                <>
+              {/* Transport + Tools Controls Directly Inside the Video Player */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                {/* Left: Core Media Transport */}
+                <div className="flex items-center gap-1 flex-wrap">
+                  {replayItem ? (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      aria-label="Retour au direct"
+                      title="Retour au direct"
+                      onClick={onExitReplay}
+                      className="px-2.5 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Direct</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={onPrevChannel}
+                      aria-label="Chaîne précédente"
+                      title="Chaîne précédente"
+                      className="w-9 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white inline-flex items-center justify-center shrink-0 transition-colors"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  )}
+
                   <button
                     type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
                     onClick={() => seekBy(-15)}
                     aria-label="Reculer de 15 secondes"
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/15 transition-colors"
+                    title="Reculer de 15 secondes"
+                    className="px-2 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white text-xs font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
                   >
-                    <RotateCcw className="w-4 h-4" />
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>15s</span>
                   </button>
+
                   <button
                     type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
+                    onClick={() =>
+                      playerState === 'error' ? setRetryCount((n) => n + 1) : togglePlay()
+                    }
+                    aria-label={
+                      playerState === 'error'
+                        ? 'Réessayer'
+                        : isPlaying
+                          ? 'Mettre en pause'
+                          : 'Lire'
+                    }
+                    title={
+                      playerState === 'error'
+                        ? 'Réessayer'
+                        : isPlaying
+                          ? 'Mettre en pause'
+                          : 'Lire'
+                    }
+                    className="px-3 h-9 bg-white/20 hover:bg-white/30 border border-white/30 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                  >
+                    {playerState === 'error' ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 text-[#F04E32]" />
+                        <span>Réessayer</span>
+                      </>
+                    ) : isPlaying ? (
+                      <>
+                        <Pause className="w-3.5 h-3.5" />
+                        <span>Pause</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>Lire</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
                     onClick={() => seekBy(15)}
                     aria-label="Avancer de 15 secondes"
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/15 transition-colors"
+                    title="Avancer de 15 secondes"
+                    className="px-2 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white text-xs font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
                   >
-                    <RotateCw className="w-4 h-4" />
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>15s</span>
                   </button>
-                </>
-              )}
 
-              <button
-                type="button"
-                onClick={toggleMute}
-                aria-label={isMuted ? 'Activer le son' : 'Couper le son'}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/15 transition-colors"
-              >
-                {isMuted ? <VolumeX className="w-4 h-4 text-[#F04E32]" /> : <Volume2 className="w-4 h-4" />}
-              </button>
+                  {!replayItem && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={onNextChannel}
+                      aria-label="Chaîne suivante"
+                      title="Chaîne suivante"
+                      className="w-9 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white inline-flex items-center justify-center shrink-0 transition-colors"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  )}
 
-              <input
-                type="range"
-                aria-label="Volume audio"
-                min={0}
-                max={1}
-                step={0.05}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                className="hidden sm:block w-20 h-1 accent-[#D9381E] cursor-pointer"
-              />
-            </div>
+                  <div className="inline-flex items-center gap-1.5 pl-0.5">
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={toggleMute}
+                      aria-label={isMuted ? 'Activer le son' : 'Couper le son'}
+                      title={isMuted ? 'Activer le son' : 'Couper le son'}
+                      className="w-9 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white inline-flex items-center justify-center shrink-0 transition-colors"
+                    >
+                      {isMuted ? (
+                        <VolumeX className="w-4 h-4 text-[#F04E32]" />
+                      ) : (
+                        <Volume2 className="w-4 h-4" />
+                      )}
+                    </button>
 
-            <div className="flex items-center gap-1.5">
-              {audioTracks.length > 1 && (
-                <select
-                  aria-label="Piste audio"
-                  value={activeAudioTrack}
-                  onChange={(e) => handleAudioTrackChange(Number(e.target.value))}
-                  className="bg-black/70 border border-white/20 px-2 py-1 text-xs font-mono-num text-white focus:outline-none focus:border-[#D9381E] max-w-[110px]"
-                >
-                  {audioTracks.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              )}
+                    <input
+                      type="range"
+                      tabIndex={-1}
+                      aria-label="Volume audio"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={isMuted ? 0 : volume}
+                      onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                      className="hidden sm:block w-16 xl:w-20 h-1 accent-[#D9381E] cursor-pointer"
+                    />
+                  </div>
+                </div>
 
-              {subtitleTracks.length > 0 && (
-                <select
-                  aria-label="Sous-titres"
-                  value={activeSubtitleTrack}
-                  onChange={(e) => handleSubtitleTrackChange(Number(e.target.value))}
-                  className="bg-black/70 border border-white/20 px-2 py-1 text-xs font-mono-num text-white focus:outline-none focus:border-[#D9381E] max-w-[100px]"
-                >
-                  <option value={-1}>ST: Off</option>
-                  {subtitleTracks.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              )}
+                {/* Right: Video & Audio Tools + Fullscreen */}
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
+                    onClick={cycleAspect}
+                    aria-label="Changer le format d’image"
+                    title="Format d’image"
+                    className="px-2 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 text-[11px] font-mono-num font-semibold whitespace-nowrap transition-colors"
+                  >
+                    {formatAspectLabel(aspectMode)}
+                  </button>
 
-              {levels.length > 0 && (
-                <select
-                  aria-label="Qualité vidéo"
-                  value={activeLevel}
-                  onChange={(e) => handleLevelChange(Number(e.target.value))}
-                  className="bg-black/70 border border-white/20 px-2 py-1 text-xs font-mono-num text-white focus:outline-none focus:border-[#D9381E]"
-                >
-                  <option value={-1}>Auto</option>
-                  {levels.map((l) => (
-                    <option key={l.index} value={l.index}>
-                      {l.label}
-                    </option>
-                  ))}
-                </select>
-              )}
+                  {levels.length > 0 && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={handleCycleQuality}
+                      aria-label="Changer la qualité vidéo"
+                      title="Qualité vidéo"
+                      className="px-2 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 text-[11px] font-mono-num font-semibold whitespace-nowrap transition-colors"
+                    >
+                      {activeLevelLabel}
+                    </button>
+                  )}
 
-              <div className="hidden sm:inline-flex items-center">
-                <label htmlFor="sleep-timer-select" className="sr-only">
-                  Minuterie de veille
-                </label>
-                <select
-                  id="sleep-timer-select"
-                  aria-label="Minuterie de veille"
-                  value={sleepMinutes}
-                  onChange={(e) => handleSleepTimerChange(Number(e.target.value))}
-                  className={`bg-black/70 border px-2 py-1 text-xs font-mono-num focus:outline-none focus:border-[#D9381E] ${
-                    sleepRemainingSec > 0
-                      ? 'border-[#D9381E] text-[#F04E32]'
-                      : 'border-white/20 text-white/85'
-                  }`}
-                >
-                  <option value={0}>Veille</option>
-                  <option value={15}>
-                    {sleepMinutes === 15 && sleepRemainingSec > 0
-                      ? `Veille ${Math.ceil(sleepRemainingSec / 60)}m`
-                      : '15 min'}
-                  </option>
-                  <option value={30}>
-                    {sleepMinutes === 30 && sleepRemainingSec > 0
-                      ? `Veille ${Math.ceil(sleepRemainingSec / 60)}m`
-                      : '30 min'}
-                  </option>
-                  <option value={60}>
-                    {sleepMinutes === 60 && sleepRemainingSec > 0
-                      ? `Veille ${Math.ceil(sleepRemainingSec / 60)}m`
-                      : '60 min'}
-                  </option>
-                  <option value={90}>
-                    {sleepMinutes === 90 && sleepRemainingSec > 0
-                      ? `Veille ${Math.ceil(sleepRemainingSec / 60)}m`
-                      : '90 min'}
-                  </option>
-                </select>
+                  <button
+                    type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
+                    onClick={handleCyclePlaybackRate}
+                    aria-label="Changer la vitesse de lecture"
+                    title="Vitesse de lecture"
+                    className={`px-2 h-8 border text-[11px] font-mono-num font-semibold whitespace-nowrap transition-colors ${
+                      playbackRate !== 1
+                        ? 'border-[#D9381E] bg-[#D9381E]/30 text-white'
+                        : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
+                    }`}
+                  >
+                    {playbackRate}x
+                  </button>
+
+                  {audioTracks.length > 1 && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={handleCycleAudioTrack}
+                      aria-label="Changer la piste audio"
+                      title="Piste audio"
+                      className="px-2 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 text-[11px] font-semibold whitespace-nowrap max-w-[100px] truncate transition-colors"
+                    >
+                      {activeAudioLabel}
+                    </button>
+                  )}
+
+                  {subtitleTracks.length > 0 && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={handleCycleSubtitleTrack}
+                      aria-label="Changer les sous-titres"
+                      title="Sous-titres"
+                      className="px-2 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 text-[11px] font-semibold whitespace-nowrap max-w-[90px] truncate transition-colors"
+                    >
+                      {activeSubLabel}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
+                    onClick={handleCycleSleepTimer}
+                    aria-label="Minuterie de veille"
+                    title="Minuterie de veille"
+                    className={`px-2 h-8 border text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                      sleepRemainingSec > 0
+                        ? 'border-[#D9381E] bg-[#D9381E]/30 text-white'
+                        : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
+                    }`}
+                  >
+                    <Timer className="w-3 h-3" />
+                    <span>{sleepLabel}</span>
+                  </button>
+
+                  {canPiP && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={togglePiP}
+                      aria-label="Mode Image dans l’image"
+                      title="Image dans l’image"
+                      className="w-8 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 hidden sm:inline-flex items-center justify-center shrink-0 transition-colors"
+                    >
+                      <PictureInPicture2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
+                  {!replayItem && channel && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={() => onToggleFavorite(channel.id)}
+                      aria-pressed={isFavorite}
+                      aria-label={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                      title={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                      className={`w-8 h-8 border inline-flex items-center justify-center shrink-0 transition-colors ${
+                        isFavorite
+                          ? 'border-amber-400/80 bg-amber-500/25 text-amber-300'
+                          : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
+                      }`}
+                    >
+                      <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
+                    onClick={toggleFullscreen}
+                    aria-label={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+                    title={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+                    className="px-2.5 h-8 bg-[#D9381E] hover:bg-[#b82d16] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    {isFullscreen ? (
+                      <Minimize className="w-3.5 h-3.5" />
+                    ) : (
+                      <Maximize className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden xl:inline">
+                      {isFullscreen ? 'Réduire' : 'Plein écran'}
+                    </span>
+                  </button>
+                </div>
               </div>
-
-              {replayItem && (
-                <select
-                  aria-label="Vitesse de lecture"
-                  value={playbackRate}
-                  onChange={(e) => handleRateChange(Number(e.target.value))}
-                  className="bg-black/70 border border-white/20 px-2 py-1 text-xs font-mono-num text-white focus:outline-none focus:border-[#D9381E]"
-                >
-                  <option value={0.75}>0.75x</option>
-                  <option value={1}>1x</option>
-                  <option value={1.25}>1.25x</option>
-                  <option value={1.5}>1.5x</option>
-                  <option value={2}>2x</option>
-                </select>
-              )}
-
-              <button
-                type="button"
-                onClick={cycleAspect}
-                aria-label="Changer le format d’image"
-                className="px-2 h-9 hover:bg-white/15 text-xs font-mono-num text-white/85 transition-colors whitespace-nowrap hidden sm:inline-flex items-center"
-              >
-                {aspectMode === 'contain' ? '16:9' : aspectMode === 'cover' ? 'ZOOM' : 'FULL'}
-              </button>
-
-              <button
-                type="button"
-                onClick={togglePiP}
-                aria-label="Mode Image dans l’image"
-                className="min-w-[40px] min-h-[40px] hidden sm:flex items-center justify-center hover:bg-white/15 transition-colors"
-              >
-                <PictureInPicture2 className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                aria-label={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/15 transition-colors"
-              >
-                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-              </button>
             </div>
-          </div>
-        </div>
+          );
+        })()}
       </div>
 
       {/* Sleep Timer Triggered Notice */}
@@ -831,7 +1271,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       {/* Architectural Channel Information Bar */}
-      {channel && !replayItem && (
+      {!compactTv && channel && !replayItem && (
         <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-start justify-between gap-4">
           <div className="min-w-0 space-y-2">
             <div className="flex items-baseline gap-3">
@@ -934,7 +1374,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       {/* Replay Footer Details */}
-      {replayItem && (
+      {!compactTv && replayItem && (
         <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="font-display text-2xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE] truncate">

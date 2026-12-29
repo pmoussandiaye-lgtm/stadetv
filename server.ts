@@ -556,7 +556,21 @@ async function startServer() {
 
     try {
       const safeBase = await assertPublicDestination(serverUrl.replace(/\/+$/, ''));
-      const decode = (v: unknown) => (typeof v === 'string' ? Buffer.from(v, 'base64').toString('utf8').trim() : '');
+      const decode = (v: unknown) => {
+        if (typeof v !== 'string') return '';
+        const trimmed = v.trim();
+        if (!trimmed) return '';
+        const compact = trimmed.replace(/\s+/g, '');
+        if (compact.length >= 4 && /^[A-Za-z0-9+/]+={0,2}$/.test(compact) && compact.length % 4 !== 1) {
+          try {
+            const decoded = Buffer.from(compact, 'base64').toString('utf8').trim();
+            if (decoded && !/[\x00-\x08\x0E-\x1F\uFFFD]/.test(decoded)) return decoded;
+          } catch {
+            // Fall back to plain string
+          }
+        }
+        return trimmed;
+      };
       const listings: Record<string, Array<{ title: string; description: string; startMs: number; endMs: number }>> = {};
 
       const loadOne = async (id: string) => {

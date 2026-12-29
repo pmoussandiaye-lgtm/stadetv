@@ -30,6 +30,11 @@ const COUNTRY_PATTERNS: Array<{ country: string; code: string; pattern: RegExp }
   { country: 'Tunisie', code: 'TN', pattern: /\b(tn|tunisia|tunisie|watania|mosaique|nessma)\b|\.tn\b/i },
   { country: 'Algérie', code: 'DZ', pattern: /\b(dz|algeria|algérie|al24|entv|echorouk|ennahar)\b|\.dz\b/i },
   { country: 'Burkina Faso', code: 'BF', pattern: /\b(bf|burkina|rtb)\b|\.bf\b/i },
+  { country: 'Mali', code: 'ML', pattern: /\b(ml|mali|ortm|africable|tm1)\b|\.ml\b/i },
+  { country: 'Guinée', code: 'GN', pattern: /\b(gn|guinea|guinée|rtg|espace tv|cis tv)\b|\.gn\b/i },
+  { country: 'Gabon', code: 'GA', pattern: /\b(ga|gabon|gabon\s*24|rtg\s*1)\b|\.ga\b/i },
+  { country: 'Togo', code: 'TG', pattern: /\b(tg|togo|tvt|new world)\b|\.tg\b/i },
+  { country: 'Bénin', code: 'BJ', pattern: /\b(bj|benin|bénin|ortb|bb24)\b|\.bj\b/i },
   { country: 'RD Congo', code: 'CD', pattern: /\b(cd|congo|kinshasa|rtnc|lollywood)\b|\.cd\b/i },
   { country: 'Nigeria', code: 'NG', pattern: /\b(ng|nigeria|lagos|fortis tv|channels tv)\b|\.ng\b/i },
   { country: 'France', code: 'FR', pattern: /\b(fr|france|français|lequipe|l'équipe|canal|rmc|tf1|france\s*24|france tv|cnews|cannes|africa\s*24|figaro|pluto tv)\b|\.fr\b/i },
@@ -53,7 +58,7 @@ const COUNTRY_PATTERNS: Array<{ country: string; code: string; pattern: RegExp }
   { country: 'Turquie', code: 'TR', pattern: /\b(tr|turkey|turquie|turkiye|trt|24 tv)\b|\.tr\b/i },
   { country: 'Japon', code: 'JP', pattern: /\b(jp|japan|japon|nhk|j sports|weathernews)\b|\.jp\b/i },
   { country: 'Corée du Sud', code: 'KR', pattern: /\b(kr|korea|corée|arirang|ebs)\b|\.kr\b/i },
-  { country: 'Canada', code: 'CA', pattern: /\b(ca|canada|tsn|rds|sportsnet|48 hours ca)\b|\.ca\b/i },
+  { country: 'Canada', code: 'CA', pattern: /\b(ca|canada|qc|quebec|québec|tsn|rds|sportsnet|tva|noovo|lcn|ici\s*rdi|radio-canada|cbc|48 hours ca)\b|\.ca\b/i },
 ];
 
 export function classifyTvCategory(text: string, hintCategory?: Exclude<TvCategory, 'Tous'>): Exclude<TvCategory, 'Tous'> {

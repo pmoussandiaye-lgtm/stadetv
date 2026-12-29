@@ -233,7 +233,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectChannel(ch)}
-                  className="flex-1 min-w-0 flex items-center gap-3 text-left focus-visible:outline-none"
+                  className="flex-1 min-w-0 flex items-center gap-3 text-left"
                 >
                   <span
                     className={`w-6 text-xs font-mono-num shrink-0 ${

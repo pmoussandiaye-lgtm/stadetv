@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   KeyRound,
@@ -10,7 +10,6 @@ import {
   RefreshCw,
   Sun,
   Trash2,
-  Tv,
 } from 'lucide-react';
 import type { AutoLaunchMode, PlaylistSource, SportsChannel, ThemeMode } from '../types/iptv';
 import { formatXtreamExpiration } from '../utils/iptvFeatures';
@@ -25,9 +24,7 @@ interface WelcomeScreenProps {
   refreshingSourceId: string | null;
   autoLaunchMode: AutoLaunchMode;
   themeMode: ThemeMode;
-  tvMode: boolean;
   onCycleTheme: () => void;
-  onToggleTvMode: () => void;
   onEnterAppCatalog: (rememberChoice: boolean) => void;
   onEnterSavedXtreamOnly: (sourceId: string, rememberChoice: boolean) => void;
   onRefreshXtreamSource: (sourceId: string) => Promise<void>;
@@ -50,9 +47,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   refreshingSourceId,
   autoLaunchMode,
   themeMode,
-  tvMode,
   onCycleTheme,
-  onToggleTvMode,
   onEnterAppCatalog,
   onEnterSavedXtreamOnly,
   onRefreshXtreamSource,
@@ -70,6 +65,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   const [xtreamPass, setXtreamPass] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const primaryTvButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    window.requestAnimationFrame(() => {
+      primaryTvButtonRef.current?.focus();
+    });
+  }, []);
 
   const handleSubmitXtream = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,20 +128,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 <Monitor className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               )}
               <span>{themeMode === 'auto' ? 'Auto' : themeMode === 'dark' ? 'Sombre' : 'Clair'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleTvMode}
-              aria-pressed={tvMode}
-              className={`px-3 h-9 border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                tvMode
-                  ? 'border-[#D9381E] bg-[#D9381E] text-white'
-                  : 'border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] text-[#121316] dark:text-[#E5E7EB] hover:bg-[#ECEAE3] dark:hover:bg-[#1E222A]'
-              }`}
-            >
-              <Tv className="w-3.5 h-3.5" />
-              <span>Mode TV</span>
             </button>
           </div>
         </div>
@@ -206,6 +194,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
             <div className="mt-7">
               <button
+                ref={!hasSavedXtream ? primaryTvButtonRef : undefined}
                 type="button"
                 onClick={() => onEnterAppCatalog(rememberChoice)}
                 className="w-full min-h-[48px] px-5 py-3 bg-[#D9381E] hover:bg-[#B82D16] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
@@ -245,7 +234,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     Comptes Xtream enregistrés sur cet appareil
                   </p>
                   <div className="divide-y divide-[#ECEAE3] dark:divide-[#1E2128] border border-[#DDDCD5] dark:border-[#2A2D34]">
-                    {xtreamSources.map((src) => {
+                    {xtreamSources.map((src, srcIdx) => {
                       const count = xtreamChannelCounts[src.id] ?? src.channelCount;
                       const exp = formatXtreamExpiration(src.xtreamExpDate);
                       const canRefresh = refreshableSourceIds.has(src.id);
@@ -257,6 +246,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                           className="bg-[#FAF9F6] dark:bg-[#0D0F12]"
                         >
                           <button
+                            ref={srcIdx === 0 ? primaryTvButtonRef : undefined}
                             type="button"
                             onClick={() => onEnterSavedXtreamOnly(src.id, rememberChoice)}
                             className="w-full px-4 py-3.5 min-h-[48px] hover:bg-[#ECEAE3] dark:hover:bg-[#181B21] text-left flex items-center justify-between gap-3 transition-colors"

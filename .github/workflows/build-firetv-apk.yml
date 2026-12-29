@@ -72,7 +72,7 @@ jobs:
 
       - name: Générer et configurer le projet Android / Fire TV
         env:
-          STADETV_SERVER_URL: ${{ github.event.inputs.server_url || vars.STADETV_SERVER_URL || 'https://stadetv-pro.ai.studio' }}
+          STADETV_SERVER_URL: ${{ github.event.inputs.server_url || vars.STADETV_SERVER_URL || '' }}
         run: |
           rm -rf android
           npx cap add android

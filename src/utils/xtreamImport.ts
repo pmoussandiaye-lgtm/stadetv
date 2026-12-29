@@ -11,6 +11,7 @@ import {
 } from './m3uParser';
 import { buildXtreamVodStreamUrl } from './iptvFeatures';
 import { sanitizeSafeMediaUrl } from './urlSecurity';
+import { decodeBase64OrPlain } from './tvNavigation';
 
 /** True inside the Fire TV / Android app, where requests can leave from the user's own network. */
 export function isNativeApp(): boolean {
@@ -68,10 +69,7 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
   }
 
   if (action === 'epg') {
-    const decode = (v: unknown) =>
-      typeof v === 'string'
-        ? new TextDecoder().decode(Uint8Array.from(atob(v), (c) => c.charCodeAt(0))).trim()
-        : '';
+    const decode = (v: unknown) => decodeBase64OrPlain(v);
     const listings: Record<string, Row[]> = {};
     const ids = (body.streamIds || []).slice(0, 24);
     for (let i = 0; i < ids.length; i += 4) {

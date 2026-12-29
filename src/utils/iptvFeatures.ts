@@ -202,6 +202,88 @@ export function extractChannelGroups(channels: Pick<SportsChannel, 'groupTitle'>
   return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
 }
 
+export type TvBrowseMode = 'country' | 'category';
+
+export interface CountrySummary {
+  country: string;
+  countryCode: string;
+  count: number;
+}
+
+function normalizeCountryLabel(country?: string): string {
+  const trimmed = country?.trim();
+  return trimmed || 'International';
+}
+
+function compareCountryLabels(a: string, b: string): number {
+  const aInt = a.toLowerCase() === 'international';
+  const bInt = b.toLowerCase() === 'international';
+  if (aInt && !bInt) return 1;
+  if (!aInt && bInt) return -1;
+  return a.localeCompare(b, 'fr', { sensitivity: 'base' });
+}
+
+export function extractChannelCountries(
+  channels: Pick<SportsChannel, 'country' | 'countryCode'>[]
+): CountrySummary[] {
+  const map = new Map<string, CountrySummary>();
+  for (const ch of channels) {
+    const label = normalizeCountryLabel(ch.country);
+    const existing = map.get(label);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      map.set(label, {
+        country: label,
+        countryCode: ch.countryCode?.trim() || 'INT',
+        count: 1,
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => compareCountryLabels(a.country, b.country));
+}
+
+export function sortChannelsByCountry<
+  T extends Pick<SportsChannel, 'country' | 'name' | 'number'>
+>(channels: T[]): T[] {
+  return [...channels].sort((a, b) => {
+    const countryDiff = compareCountryLabels(
+      normalizeCountryLabel(a.country),
+      normalizeCountryLabel(b.country)
+    );
+    if (countryDiff !== 0) return countryDiff;
+    const nameDiff = a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' });
+    if (nameDiff !== 0) return nameDiff;
+    return (a.number ?? 0) - (b.number ?? 0);
+  });
+}
+
+export function filterChannelsForTv(
+  channels: SportsChannel[],
+  options: {
+    browseMode: TvBrowseMode;
+    selectedCountry: string;
+    selectedCategory: string;
+    selectedGroup: string;
+    hasProviderGroups: boolean;
+  }
+): SportsChannel[] {
+  const filtered = channels.filter((ch) => {
+    if (options.browseMode === 'country') {
+      if (options.selectedCountry === 'Tous') return true;
+      return normalizeCountryLabel(ch.country) === options.selectedCountry;
+    }
+    if (options.hasProviderGroups) {
+      if (options.selectedGroup !== 'Tous' && ch.groupTitle !== options.selectedGroup) return false;
+      return true;
+    }
+    if (options.selectedCategory !== 'Tous' && ch.category !== options.selectedCategory) return false;
+    return true;
+  });
+
+  return sortChannelsByCountry(filtered);
+}
+
 export function resolveInitialWelcomeVisible(
   autostartParam: boolean,
   autoLaunchMode: AutoLaunchMode,

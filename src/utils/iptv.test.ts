@@ -14,7 +14,9 @@ import {
   buildXtreamSeriesEpisodeUrl,
   buildXtreamVodStreamUrl,
   computeBackNavigationAction,
+  extractChannelCountries,
   extractChannelGroups,
+  filterChannelsForTv,
   formatXtreamExpiration,
   hashParentalPin,
   isChannelParentallyLocked,
@@ -25,8 +27,19 @@ import {
   resolveInitialWelcomeVisible,
   selectCatalogChannels,
   selectCatalogVod,
+  sortChannelsByCountry,
   verifyParentalPin,
 } from './iptvFeatures';
+import { computeTvDpadTransition, decodeBase64OrPlain, detectTvDevice } from './tvNavigation';
+import {
+  computeSeekTarget,
+  cycleAspectMode,
+  cyclePlaybackRate,
+  cycleQualityLevel,
+  cycleSleepTimer,
+  formatAspectLabel,
+  formatPlayerTime,
+} from './playerControls';
 import type { ParentalConfig, PlaylistSource, SportsChannel, VodMovieItem, VodSeriesItem } from '../types/iptv';
 
 test('URL security blocks loopback, private IPs, metadata endpoints, and non-HTTP schemes', () => {
@@ -416,6 +429,247 @@ test('Xtream expiration formatting, bouquet extraction, auto-launch, and Fire TV
     'none'
   );
 });
+
+test('Fire TV D-pad router steps 1-by-1 without skipping channels, decodes Base64/plain EPG safely, and detects TV UAs', () => {
+  const counts = { nav: 7, groups: 5, channels: 10, player: 5 };
+
+  // Channel list stepping never skips a row
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'channels', index: 0 }, 'down', counts, 0),
+    { zone: 'channels', index: 1 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'channels', index: 1 }, 'down', counts, 1),
+    { zone: 'channels', index: 2 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'channels', index: 9 }, 'down', counts, 9),
+    { zone: 'channels', index: 9 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'channels', index: 2 }, 'up', counts, 2),
+    { zone: 'channels', index: 1 }
+  );
+
+  // Up from first channel -> nav; Left from any channel -> active group
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'channels', index: 0 }, 'up', counts, 0),
+    { zone: 'nav', index: 0 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'channels', index: 2 }, 'left', counts, 2),
+    { zone: 'groups', index: 0 }
+  );
+
+  // Vertical groups column stepping (Up/Down inside countries/categories, Right -> channels)
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'groups', index: 0 }, 'down', counts, 3),
+    { zone: 'groups', index: 1 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'groups', index: 2 }, 'up', counts, 3),
+    { zone: 'groups', index: 1 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'groups', index: 0 }, 'up', counts, 3),
+    { zone: 'nav', index: 0 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'groups', index: 1 }, 'right', counts, 4),
+    { zone: 'channels', index: 4 }
+  );
+
+  // Right from channel -> player dock; Left from player dock 0 -> returns to active channel
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'channels', index: 4 }, 'right', counts, 4),
+    { zone: 'player', index: 0 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'player', index: 0 }, 'right', counts, 4),
+    { zone: 'player', index: 1 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'player', index: 1 }, 'left', counts, 4),
+    { zone: 'player', index: 0 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'player', index: 0 }, 'left', counts, 4),
+    { zone: 'channels', index: 4 }
+  );
+
+  // Down from nav -> groups
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'nav', index: 2 }, 'down', counts, 4),
+    { zone: 'groups', index: 0 }
+  );
+
+  // Safe Base64-or-plain UTF-8 EPG decoding
+  assert.equal(decodeBase64OrPlain(Buffer.from('Journal de 20h', 'utf8').toString('base64')), 'Journal de 20h');
+  assert.equal(decodeBase64OrPlain(Buffer.from('Édition Spéciale Sénégal', 'utf8').toString('base64')), 'Édition Spéciale Sénégal');
+  assert.equal(decodeBase64OrPlain('Match en direct : PSG vs OM'), 'Match en direct : PSG vs OM');
+  assert.equal(decodeBase64OrPlain('News'), 'News');
+  assert.equal(decodeBase64OrPlain('%%%invalid-base64%%%'), '%%%invalid-base64%%%');
+  assert.equal(decodeBase64OrPlain(null), '');
+
+  // TV device detection
+  assert.equal(detectTvDevice('Mozilla/5.0 (Linux; Android 9; AFTMM Build/NS6296) AppleWebKit/537.36'), true);
+  assert.equal(detectTvDevice('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Silk/120.2'), true);
+  assert.equal(detectTvDevice('Mozilla/5.0 (Linux; Android 11; SHIELD Android TV)'), true);
+  assert.equal(detectTvDevice('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0'), false);
+});
+
+test('Country sorting, country aggregation, TV filtering, and mode-zone D-pad navigation work deterministically', () => {
+  const mk = (id: string, name: string, country: string, countryCode: string, category: SportsChannel['category'], number: number): SportsChannel => ({
+    id,
+    number,
+    name,
+    shortCode: id.slice(0, 3).toUpperCase(),
+    country,
+    countryCode,
+    category,
+    streamUrl: `https://example.org/${id}.m3u8`,
+    backdropKey: 'football',
+    quality: '1080p',
+    language: 'Français',
+    isFreePublic: true,
+    catchupDays: 0,
+    sourceId: 'builtin',
+    sourceName: 'Catalogue',
+    status: 'verified',
+    description: 'Test',
+  });
+
+  const sample = [
+    mk('int-1', 'Rally TV', 'International', 'INT', 'Sport', 1),
+    mk('sn-2', 'Seneweb TV', 'Sénégal', 'SN', 'Actualités', 2),
+    mk('fr-1', 'BFM TV', 'France', 'FR', 'Actualités', 3),
+    mk('sn-1', 'A2i TV', 'Sénégal', 'SN', 'Divertissement', 4),
+    mk('ca-1', 'ICI RDI', 'Canada', 'CA', 'Actualités', 5),
+  ];
+
+  // Countries sorted alphabetically in French with International always last
+  const countries = extractChannelCountries(sample);
+  assert.deepEqual(
+    countries.map((c) => `${c.country}:${c.count}`),
+    ['Canada:1', 'France:1', 'Sénégal:2', 'International:1']
+  );
+
+  // Channels sorted by country then by name within each country
+  const sorted = sortChannelsByCountry(sample);
+  assert.deepEqual(
+    sorted.map((c) => c.id),
+    ['ca-1', 'fr-1', 'sn-1', 'sn-2', 'int-1']
+  );
+
+  // Filter strictly by country in country browse mode
+  const senegalOnly = filterChannelsForTv(sample, {
+    browseMode: 'country',
+    selectedCountry: 'Sénégal',
+    selectedCategory: 'Tous',
+    selectedGroup: 'Tous',
+    hasProviderGroups: false,
+  });
+  assert.deepEqual(
+    senegalOnly.map((c) => c.id),
+    ['sn-1', 'sn-2']
+  );
+
+  // Category mode keeps results sorted by country
+  const newsOnly = filterChannelsForTv(sample, {
+    browseMode: 'category',
+    selectedCountry: 'Sénégal',
+    selectedCategory: 'Actualités',
+    selectedGroup: 'Tous',
+    hasProviderGroups: false,
+  });
+  assert.deepEqual(
+    newsOnly.map((c) => c.id),
+    ['ca-1', 'fr-1', 'sn-2']
+  );
+
+  // Vertical 3-column D-pad routing with mode zone and active country index preserved
+  const countsWithMode = { nav: 6, mode: 2, groups: 8, channels: 10, player: 5 };
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'nav', index: 0 }, 'down', countsWithMode, 2, 3),
+    { zone: 'mode', index: 0 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'mode', index: 0 }, 'right', countsWithMode, 2, 3),
+    { zone: 'mode', index: 1 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'mode', index: 1 }, 'right', countsWithMode, 2, 3),
+    { zone: 'channels', index: 2 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'mode', index: 1 }, 'down', countsWithMode, 2, 3),
+    { zone: 'groups', index: 3 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'groups', index: 0 }, 'up', countsWithMode, 2, 3),
+    { zone: 'mode', index: 0 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'groups', index: 3 }, 'down', countsWithMode, 2, 3),
+    { zone: 'groups', index: 4 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'groups', index: 3 }, 'right', countsWithMode, 2, 3),
+    { zone: 'channels', index: 2 }
+  );
+  assert.deepEqual(
+    computeTvDpadTransition({ zone: 'channels', index: 5 }, 'left', countsWithMode, 5, 3),
+    { zone: 'groups', index: 3 }
+  );
+});
+
+test('Player control helpers handle VOD & live DVR seek clamping, speed, aspect, quality, sleep timer, and timecodes', () => {
+  // Finite VOD seek clamping
+  assert.equal(computeSeekTarget(30, 15, 120), 45);
+  assert.equal(computeSeekTarget(115, 15, 120), 120);
+  assert.equal(computeSeekTarget(5, -15, 120), 0);
+
+  // Live HLS seekable DVR window (duration = Infinity)
+  assert.equal(computeSeekTarget(50, -15, Number.POSITIVE_INFINITY, { start: 10, end: 60 }), 35);
+  assert.equal(computeSeekTarget(12, -15, Number.POSITIVE_INFINITY, { start: 10, end: 60 }), 10);
+  assert.equal(computeSeekTarget(55, 15, Number.POSITIVE_INFINITY, { start: 10, end: 60 }), 60);
+  assert.equal(computeSeekTarget(55, 15, Number.POSITIVE_INFINITY, null), null);
+
+  // Aspect mode cycling
+  assert.equal(cycleAspectMode('contain'), 'cover');
+  assert.equal(cycleAspectMode('cover'), 'fill');
+  assert.equal(cycleAspectMode('fill'), 'contain');
+  assert.equal(formatAspectLabel('contain'), '16:9');
+  assert.equal(formatAspectLabel('cover'), 'ZOOM');
+  assert.equal(formatAspectLabel('fill'), 'FULL');
+
+  // Speed cycling
+  assert.equal(cyclePlaybackRate(1), 1.25);
+  assert.equal(cyclePlaybackRate(1.25), 1.5);
+  assert.equal(cyclePlaybackRate(2), 0.75);
+  assert.equal(cyclePlaybackRate(0.75), 1);
+
+  // Sleep timer cycling
+  assert.equal(cycleSleepTimer(0), 15);
+  assert.equal(cycleSleepTimer(15), 30);
+  assert.equal(cycleSleepTimer(90), 0);
+
+  // Quality level cycling
+  const levels = [
+    { index: 0, label: '720p' },
+    { index: 1, label: '1080p' },
+  ];
+  assert.equal(cycleQualityLevel(-1, levels), 0);
+  assert.equal(cycleQualityLevel(0, levels), 1);
+  assert.equal(cycleQualityLevel(1, levels), -1);
+  assert.equal(cycleQualityLevel(-1, []), -1);
+
+  // Timecode formatting
+  assert.equal(formatPlayerTime(65), '01:05');
+  assert.equal(formatPlayerTime(3665), '1:01:05');
+  assert.equal(formatPlayerTime(-5), '00:00');
+});
+
 
 
 
