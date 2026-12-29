@@ -1,4 +1,5 @@
 import type { SportCategory, SportsChannel, TvCategory } from '../types/iptv';
+import { deduplicateChannels } from './iptvFeatures';
 import { sanitizeSafeMediaUrl } from './urlSecurity';
 
 const SPORT_KEYWORDS: Array<{ sport: Exclude<SportCategory, 'Tous'>; pattern: RegExp }> = [
@@ -241,7 +242,7 @@ export function parseM3uPlaylist(content: string, options: ParseM3uOptions): Spo
     if (channels.length >= max) break;
   }
 
-  return channels;
+  return deduplicateChannels(channels);
 }
 
 export interface XtreamCredentials {

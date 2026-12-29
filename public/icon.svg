@@ -1,7 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" fill="#08090B" />
-  <rect x="52" y="52" width="408" height="408" fill="none" stroke="#262A31" stroke-width="10" />
-  <rect x="52" y="418" width="408" height="42" fill="#D9381E" />
-  <rect x="372" y="92" width="44" height="44" fill="#D9381E" />
-  <polygon points="196,158 344,238 196,318" fill="#F3F2EE" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="iconRed" x1="96" y1="88" x2="416" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5A36" />
+      <stop offset="100%" stop-color="#D9381E" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="64" fill="#08090B" />
+  <rect x="36" y="36" width="440" height="440" rx="40" stroke="#242830" stroke-width="8" />
+  <polygon points="104,116 184,116 280,256 184,396 104,396 200,256" fill="#F5F4F0" />
+  <polygon points="312,116 392,116 296,256 392,396 312,396 216,256" fill="url(#iconRed)" />
+  <polygon points="256,198 352,256 256,314" fill="#F5F4F0" />
+  <circle cx="404" cy="128" r="22" fill="#FF5A36" />
 </svg>

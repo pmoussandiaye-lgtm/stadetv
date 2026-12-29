@@ -4,8 +4,10 @@ import zlib from 'node:zlib';
 
 const rootDir = process.cwd();
 const androidDir = path.join(rootDir, 'android');
-const appMainDir = path.join(androidDir, 'app', 'src', 'main');
+const appDir = path.join(androidDir, 'app');
+const appMainDir = path.join(appDir, 'src', 'main');
 const manifestPath = path.join(appMainDir, 'AndroidManifest.xml');
+const appGradlePath = path.join(appDir, 'build.gradle');
 
 // 0. If STADETV_SERVER_URL is set (e.g., published AI Studio / Cloud Run URL), point Capacitor to it
 const remoteServerUrl = process.env.STADETV_SERVER_URL?.trim();
@@ -26,8 +28,42 @@ if (!fs.existsSync(manifestPath)) {
   process.exit(1);
 }
 
-// 1. Patch AndroidManifest.xml for Amazon Fire TV & Android TV (Leanback + IPTV Cleartext)
+// 1. Patch android/app/build.gradle to include AndroidX Media3 (Hardware ExoPlayer: HLS, DASH, RTSP, TS, MKV, AC3)
+if (fs.existsSync(appGradlePath)) {
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  if (!gradle.includes('androidx.media3:media3-exoplayer')) {
+    gradle = gradle.replace(
+      /dependencies\s*\{/,
+      `dependencies {\n` +
+        `    implementation "androidx.media3:media3-exoplayer:1.4.1"\n` +
+        `    implementation "androidx.media3:media3-exoplayer-hls:1.4.1"\n` +
+        `    implementation "androidx.media3:media3-exoplayer-dash:1.4.1"\n` +
+        `    implementation "androidx.media3:media3-exoplayer-rtsp:1.4.1"\n` +
+        `    implementation "androidx.media3:media3-ui:1.4.1"`
+    );
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
+    console.log('✓ Dépendances AndroidX Media3 / ExoPlayer matériel ajoutées dans android/app/build.gradle.');
+  }
+}
+
+// 2. Patch AndroidManifest.xml for Amazon Fire TV & Android TV (Leanback + Cleartext + DVR + Media3 Activity)
 let manifest = fs.readFileSync(manifestPath, 'utf8');
+
+const requiredPermissions = [
+  `<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />`,
+  `<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />`,
+  `<uses-permission android:name="android.permission.WAKE_LOCK" />`,
+  `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />`,
+  `<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />`,
+  `<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />`,
+];
+
+for (const perm of requiredPermissions) {
+  const nameMatch = perm.match(/android:name="([^"]+)"/);
+  if (nameMatch && !manifest.includes(nameMatch[1])) {
+    manifest = manifest.replace(/<application\b/, `    ${perm}\n\n    <application`);
+  }
+}
 
 if (!manifest.includes('android.software.leanback')) {
   manifest = manifest.replace(
@@ -51,6 +87,13 @@ if (!manifest.includes('android:usesCleartextTraffic=')) {
   );
 }
 
+if (!manifest.includes('android:requestLegacyExternalStorage=')) {
+  manifest = manifest.replace(
+    /<application\b/,
+    '<application android:requestLegacyExternalStorage="true"'
+  );
+}
+
 if (!manifest.includes('android.intent.category.LEANBACK_LAUNCHER')) {
   manifest = manifest.replace(
     /<category android:name="android\.intent\.category\.LAUNCHER"\s*\/>/,
@@ -58,10 +101,27 @@ if (!manifest.includes('android.intent.category.LEANBACK_LAUNCHER')) {
   );
 }
 
-fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('✓ AndroidManifest.xml configuré pour Fire TV / Android TV (Leanback + Cleartext).');
+if (!manifest.includes('XalamNativePlayerActivity')) {
+  manifest = manifest.replace(
+    /<\/application>/,
+    `        <activity\n` +
+      `            android:name=".XalamNativePlayerActivity"\n` +
+      `            android:exported="false"\n` +
+      `            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"\n` +
+      `            android:screenOrientation="sensorLandscape"\n` +
+      `            android:theme="@style/Theme.AppCompat.NoActionBar" />\n\n` +
+      `        <service\n` +
+      `            android:name=".XalamDvrService"\n` +
+      `            android:exported="false"\n` +
+      `            android:foregroundServiceType="dataSync" />\n` +
+      `    </application>`
+  );
+}
 
-// 2a. Fire TV banner (320x180) drawn here so the app name stays editable as text
+fs.writeFileSync(manifestPath, manifest, 'utf8');
+console.log('✓ AndroidManifest.xml configuré pour Fire TV, ExoPlayer matériel et service DVR.');
+
+// 3a. Fallback Fire TV banner generator (320x180)
 function buildTvBannerPng() {
   const W = 320, H = 180;
   const px = Buffer.alloc((W * 3 + 1) * H);
@@ -115,15 +175,18 @@ function buildTvBannerPng() {
   ]);
 }
 
-// 2. Copy Fire TV 320x180 banner & Xalam Pro launcher icons
+// 3. Copy Fire TV 320x180 banner & Xalam Pro launcher icons
 {
-  const tvBanner = buildTvBannerPng();
+  const customBannerSrc = path.join(rootDir, 'public', 'tv-banner.png');
+  const tvBanner = fs.existsSync(customBannerSrc)
+    ? fs.readFileSync(customBannerSrc)
+    : buildTvBannerPng();
   for (const folder of ['drawable', 'drawable-xhdpi']) {
     const destDir = path.join(appMainDir, 'res', folder);
     fs.mkdirSync(destDir, { recursive: true });
     fs.writeFileSync(path.join(destDir, 'tv_banner.png'), tvBanner);
   }
-  console.log('✓ Bannière Fire TV (320×180) copiée dans res/drawable/tv_banner.png.');
+  console.log('✓ Bannière Fire TV Xalam Pro (320×180) copiée dans res/drawable/tv_banner.png.');
 }
 
 const icon512Src = path.join(rootDir, 'public', 'pwa-512x512.png');
@@ -148,7 +211,7 @@ if (fs.existsSync(icon512Src)) {
   console.log('✓ Icônes Xalam Pro copiées dans res/mipmap-*.');
 }
 
-// 3. Patch MainActivity.java for Fire TV smooth IPTV autoplay + mixed content + remote focus
+// 4. Write Native Java classes: XalamNativePlayerActivity, XalamDvrService, XalamNativeBridge, and patched MainActivity
 const javaRoot = path.join(appMainDir, 'java');
 function findMainActivity(dir) {
   if (!fs.existsSync(dir)) return null;
@@ -166,11 +229,696 @@ function findMainActivity(dir) {
 
 const mainActivityPath = findMainActivity(javaRoot);
 if (mainActivityPath) {
-  const pkgLine = fs
-    .readFileSync(mainActivityPath, 'utf8')
-    .split('\n')
-    .find((line) => line.trim().startsWith('package ')) || 'package com.stadetv.pro;';
+  const javaPkgDir = path.dirname(mainActivityPath);
+  const pkgLine =
+    fs
+      .readFileSync(mainActivityPath, 'utf8')
+      .split('\n')
+      .find((line) => line.trim().startsWith('package ')) || 'package com.stadetv.pro;';
 
+  // 4a. XalamNativePlayerActivity.java (Hardware Media3 ExoPlayer)
+  const exoActivityJava = `${pkgLine}
+
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import androidx.annotation.OptIn;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.PlayerView;
+import java.io.File;
+
+@OptIn(markerClass = UnstableApi.class)
+public class XalamNativePlayerActivity extends AppCompatActivity {
+    public static final String EXTRA_URL = "xalam_url";
+    public static final String EXTRA_TITLE = "xalam_title";
+    public static final String EXTRA_BUFFER = "xalam_buffer";
+    public static final String EXTRA_AUDIO_LANG = "xalam_audio_lang";
+    public static final String EXTRA_HW_DECODE = "xalam_hw_decode";
+
+    private ExoPlayer player;
+    private PlayerView playerView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+
+        String url = getIntent().getStringExtra(EXTRA_URL);
+        String title = getIntent().getStringExtra(EXTRA_TITLE);
+        String bufferPreset = getIntent().getStringExtra(EXTRA_BUFFER);
+        String audioLang = getIntent().getStringExtra(EXTRA_AUDIO_LANG);
+        boolean hwDecode = getIntent().getBooleanExtra(EXTRA_HW_DECODE, true);
+
+        if (url == null || url.trim().isEmpty()) {
+            finish();
+            return;
+        }
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        playerView = new PlayerView(this);
+        playerView.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        playerView.setKeepScreenOn(true);
+        playerView.setUseController(true);
+        playerView.setControllerAutoShow(true);
+        root.addView(playerView);
+
+        // Transparent floating XALAM PRO badge
+        TextView badge = new TextView(this);
+        badge.setText(title != null && !title.isEmpty() ? "XALAM PRO · " + title : "XALAM PRO");
+        badge.setTextColor(Color.argb(215, 255, 255, 255));
+        badge.setTextSize(13f);
+        badge.setShadowLayer(4f, 0f, 2f, Color.BLACK);
+        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.END
+        );
+        badgeLp.setMargins(24, 24, 32, 0);
+        root.addView(badge, badgeLp);
+
+        setContentView(root);
+
+        int minBufferMs = 15000;
+        int maxBufferMs = 35000;
+        int playbackMs = 2000;
+        if ("fast".equals(bufferPreset)) {
+            minBufferMs = 5000;
+            maxBufferMs = 15000;
+            playbackMs = 1000;
+        } else if ("stable".equals(bufferPreset)) {
+            minBufferMs = 30000;
+            maxBufferMs = 75000;
+            playbackMs = 4000;
+        }
+
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+            .setBufferDurationsMs(minBufferMs, maxBufferMs, playbackMs, playbackMs * 2)
+            .build();
+
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(
+                hwDecode
+                    ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                    : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            );
+
+        player = new ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
+            .build();
+
+        if (audioLang != null && !audioLang.isEmpty() && !"auto".equals(audioLang)) {
+            TrackSelectionParameters params = player.getTrackSelectionParameters()
+                .buildUpon()
+                .setPreferredAudioLanguage(audioLang)
+                .build();
+            player.setTrackSelectionParameters(params);
+        }
+
+        playerView.setPlayer(player);
+
+        Uri uri = url.startsWith("/") ? Uri.fromFile(new File(url)) : Uri.parse(url);
+        MediaItem mediaItem = MediaItem.fromUri(uri);
+        player.setMediaItem(mediaItem);
+        player.prepare();
+        player.setPlayWhenReady(true);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+            finish();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (player != null) {
+            player.pause();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (player != null) {
+            player.release();
+            player = null;
+        }
+    }
+}
+`;
+  fs.writeFileSync(path.join(javaPkgDir, 'XalamNativePlayerActivity.java'), exoActivityJava, 'utf8');
+
+  // 4b. XalamDvrService.java (Foreground DVR Recorder to Internal / USB / Mounted NAS)
+  const dvrServiceJava = `${pkgLine}
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.os.Environment;
+import android.os.IBinder;
+import android.os.PowerManager;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class XalamDvrService extends Service {
+    public static final String ACTION_START = "com.xalam.dvr.START";
+    public static final String ACTION_STOP = "com.xalam.dvr.STOP";
+    public static final String EXTRA_URL = "url";
+    public static final String EXTRA_CHANNEL = "channel";
+    public static final String EXTRA_TARGET = "target";
+    public static final String EXTRA_CUSTOM_PATH = "custom_path";
+    public static final String EXTRA_MAX_MINUTES = "max_minutes";
+
+    private static final String CHANNEL_ID = "xalam_dvr_channel";
+    private static final int NOTIF_ID = 4207;
+
+    private static final AtomicBoolean isRecording = new AtomicBoolean(false);
+    private static volatile String activeChannel = "";
+    private static volatile String activeFilePath = "";
+    private static volatile String activeTarget = "internal";
+    private static volatile long bytesWritten = 0L;
+    private static volatile long startedAtMs = 0L;
+    private static volatile String lastError = "";
+
+    private Thread workerThread;
+    private PowerManager.WakeLock wakeLock;
+
+    public static JSONObject getStatusJson() {
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("recording", isRecording.get());
+            obj.put("channelName", activeChannel);
+            obj.put("filePath", activeFilePath);
+            obj.put("bytesWritten", bytesWritten);
+            long elapsed = isRecording.get() && startedAtMs > 0
+                ? Math.max(0L, (System.currentTimeMillis() - startedAtMs) / 1000L)
+                : 0L;
+            obj.put("elapsedSec", elapsed);
+            obj.put("storageTarget", activeTarget);
+            if (lastError != null && !lastError.isEmpty()) {
+                obj.put("error", lastError);
+            }
+        } catch (Exception ignored) {}
+        return obj;
+    }
+
+    public static List<String> discoverUsbDirs(Context ctx) {
+        List<String> dirs = new ArrayList<>();
+        try {
+            File[] extDirs = ctx.getExternalFilesDirs(Environment.DIRECTORY_MOVIES);
+            if (extDirs != null) {
+                for (int i = 1; i < extDirs.length; i++) {
+                    if (extDirs[i] != null && extDirs[i].canWrite()) {
+                        dirs.add(new File(extDirs[i], "XalamProDVR").getAbsolutePath());
+                    }
+                }
+            }
+            File storageRoot = new File("/storage");
+            File[] mounts = storageRoot.listFiles();
+            if (mounts != null) {
+                for (File m : mounts) {
+                    String n = m.getName();
+                    if (!"emulated".equals(n) && !"self".equals(n) && m.isDirectory() && m.canWrite()) {
+                        String candidate = new File(m, "XalamProDVR").getAbsolutePath();
+                        if (!dirs.contains(candidate)) dirs.add(candidate);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return dirs;
+    }
+
+    public static File resolveDvrDirectory(Context ctx, String target, String customPath) {
+        if (customPath != null && !customPath.trim().isEmpty() && customPath.trim().startsWith("/")) {
+            File custom = new File(customPath.trim());
+            if (custom.exists() || custom.mkdirs()) return custom;
+        }
+        if ("usb".equals(target)) {
+            List<String> usbDirs = discoverUsbDirs(ctx);
+            if (!usbDirs.isEmpty()) {
+                File usb = new File(usbDirs.get(0));
+                if (usb.exists() || usb.mkdirs()) return usb;
+            }
+        }
+        File base = ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES);
+        if (base == null) base = ctx.getFilesDir();
+        File out = new File(base, "XalamProDVR");
+        if (!out.exists()) out.mkdirs();
+        return out;
+    }
+
+    public static JSONArray listRecordings(Context ctx) {
+        JSONArray arr = new JSONArray();
+        List<File> folders = new ArrayList<>();
+        folders.add(resolveDvrDirectory(ctx, "internal", ""));
+        for (String usb : discoverUsbDirs(ctx)) {
+            folders.add(new File(usb));
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (File dir : folders) {
+            if (dir == null || !dir.isDirectory()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                String lower = f.getName().toLowerCase(Locale.US);
+                if (!lower.endsWith(".ts") && !lower.endsWith(".mp4") && !lower.endsWith(".mkv")) continue;
+                if (!seen.add(f.getAbsolutePath())) continue;
+                try {
+                    JSONObject item = new JSONObject();
+                    item.put("name", f.getName());
+                    item.put("filePath", f.getAbsolutePath());
+                    item.put("sizeBytes", f.length());
+                    item.put("modifiedAt", f.lastModified());
+                    item.put("storageTarget", f.getAbsolutePath().contains("/emulated/") ? "internal" : "usb");
+                    arr.put(item);
+                } catch (Exception ignored) {}
+            }
+        }
+        return arr;
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null || ACTION_STOP.equals(intent.getAction())) {
+            stopRecordingInternal();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        String url = intent.getStringExtra(EXTRA_URL);
+        String channel = intent.getStringExtra(EXTRA_CHANNEL);
+        String target = intent.getStringExtra(EXTRA_TARGET);
+        String customPath = intent.getStringExtra(EXTRA_CUSTOM_PATH);
+        int maxMinutes = intent.getIntExtra(EXTRA_MAX_MINUTES, 120);
+
+        if (url == null || url.trim().isEmpty()) {
+            lastError = "URL de flux manquante pour le DVR.";
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        stopRecordingInternal();
+        startForegroundNotif(channel != null ? channel : "Xalam Pro DVR");
+
+        File dir = resolveDvrDirectory(this, target != null ? target : "internal", customPath);
+        String safeName = (channel != null ? channel : "XalamTV").replaceAll("[^a-zA-Z0-9_-]", "_");
+        if (safeName.length() > 32) safeName = safeName.substring(0, 32);
+        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        File outFile = new File(dir, "XalamDVR_" + safeName + "_" + stamp + ".ts");
+
+        activeChannel = channel != null ? channel : "Chaîne TV";
+        activeFilePath = outFile.getAbsolutePath();
+        activeTarget = target != null ? target : "internal";
+        bytesWritten = 0L;
+        startedAtMs = System.currentTimeMillis();
+        lastError = "";
+        isRecording.set(true);
+
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XalamPro::DvrWakeLock");
+                wakeLock.acquire(Math.max(15, maxMinutes) * 60L * 1000L);
+            }
+        } catch (Exception ignored) {}
+
+        final long maxDurationMs = Math.max(15, Math.min(360, maxMinutes)) * 60L * 1000L;
+        workerThread = new Thread(() -> runRecorder(url, outFile, maxDurationMs), "XalamDvrWorker");
+        workerThread.start();
+        return START_STICKY;
+    }
+
+    private void startForegroundNotif(String channelName) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = new NotificationChannel(
+                CHANNEL_ID,
+                "Enregistrement DVR Xalam Pro",
+                NotificationManager.IMPORTANCE_LOW
+            );
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.createNotificationChannel(ch);
+        }
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? new Notification.Builder(this, CHANNEL_ID)
+            : new Notification.Builder(this);
+        Notification notif = builder
+            .setContentTitle("Xalam Pro DVR · Enregistrement en cours")
+            .setContentText(channelName)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .build();
+        startForeground(NOTIF_ID, notif);
+    }
+
+    private void runRecorder(String streamUrl, File outFile, long maxDurationMs) {
+        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+            if (streamUrl.toLowerCase(Locale.US).contains(".m3u8")) {
+                recordHlsLoop(streamUrl, fos, maxDurationMs);
+            } else {
+                recordDirectStream(streamUrl, fos, maxDurationMs);
+            }
+        } catch (Exception e) {
+            if (isRecording.get()) {
+                lastError = "Interruption DVR : " + e.getMessage();
+            }
+        } finally {
+            isRecording.set(false);
+            releaseWakeLock();
+            stopForeground(true);
+            stopSelf();
+        }
+    }
+
+    private void recordDirectStream(String streamUrl, FileOutputStream fos, long maxDurationMs) throws Exception {
+        HttpURLConnection conn = openHttp(streamUrl);
+        byte[] buf = new byte[16384];
+        try (InputStream is = conn.getInputStream()) {
+            int n;
+            while (isRecording.get() && (System.currentTimeMillis() - startedAtMs) < maxDurationMs && (n = is.read(buf)) != -1) {
+                fos.write(buf, 0, n);
+                bytesWritten += n;
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private void recordHlsLoop(String playlistUrl, FileOutputStream fos, long maxDurationMs) throws Exception {
+        String mediaPlaylistUrl = resolveVariantPlaylist(playlistUrl);
+        LinkedHashSet<String> downloaded = new LinkedHashSet<>();
+        byte[] buf = new byte[16384];
+
+        while (isRecording.get() && (System.currentTimeMillis() - startedAtMs) < maxDurationMs) {
+            List<String> segments = fetchHlsSegments(mediaPlaylistUrl);
+            int fetchedNow = 0;
+            for (String segUrl : segments) {
+                if (!isRecording.get()) break;
+                if (downloaded.contains(segUrl)) continue;
+                try {
+                    HttpURLConnection c = openHttp(segUrl);
+                    try (InputStream is = c.getInputStream()) {
+                        int n;
+                        while (isRecording.get() && (n = is.read(buf)) != -1) {
+                            fos.write(buf, 0, n);
+                            bytesWritten += n;
+                        }
+                    } finally {
+                        c.disconnect();
+                    }
+                    downloaded.add(segUrl);
+                    fetchedNow++;
+                    if (downloaded.size() > 400) {
+                        downloaded.remove(downloaded.iterator().next());
+                    }
+                } catch (Exception ignored) {}
+            }
+            try {
+                Thread.sleep(fetchedNow > 0 ? 1500L : 2500L);
+            } catch (InterruptedException ie) {
+                break;
+            }
+        }
+    }
+
+    private String resolveVariantPlaylist(String urlStr) {
+        try {
+            HttpURLConnection c = openHttp(urlStr);
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream()))) {
+                String line;
+                String bestUrl = null;
+                boolean nextIsVariant = false;
+                while ((line = br.readLine()) != null) {
+                    line = line.trim();
+                    if (line.startsWith("#EXT-X-STREAM-INF")) {
+                        nextIsVariant = true;
+                    } else if (nextIsVariant && !line.isEmpty() && !line.startsWith("#")) {
+                        bestUrl = new URL(new URL(urlStr), line).toString();
+                        nextIsVariant = false;
+                    }
+                }
+                if (bestUrl != null) return bestUrl;
+            } finally {
+                c.disconnect();
+            }
+        } catch (Exception ignored) {}
+        return urlStr;
+    }
+
+    private List<String> fetchHlsSegments(String playlistUrl) {
+        List<String> list = new ArrayList<>();
+        try {
+            HttpURLConnection c = openHttp(playlistUrl);
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream()))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWith("#")) continue;
+                    list.add(new URL(new URL(playlistUrl), line).toString());
+                }
+            } finally {
+                c.disconnect();
+            }
+        } catch (Exception ignored) {}
+        return list;
+    }
+
+    private HttpURLConnection openHttp(String targetUrl) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+        conn.setConnectTimeout(12000);
+        conn.setReadTimeout(15000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("User-Agent", "XalamPro/2.0 (AndroidTV; ExoPlayer)");
+        return conn;
+    }
+
+    private void stopRecordingInternal() {
+        isRecording.set(false);
+        if (workerThread != null) {
+            workerThread.interrupt();
+            workerThread = null;
+        }
+        releaseWakeLock();
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {}
+        wakeLock = null;
+    }
+
+    @Override
+    public void onDestroy() {
+        stopRecordingInternal();
+        super.onDestroy();
+    }
+}
+`;
+  fs.writeFileSync(path.join(javaPkgDir, 'XalamDvrService.java'), dvrServiceJava, 'utf8');
+
+  // 4c. XalamNativeBridge.java (WebView JavascriptInterface -> window.XalamAndroidNative)
+  const nativeBridgeJava = `${pkgLine}
+
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.webkit.JavascriptInterface;
+import java.io.File;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class XalamNativeBridge {
+    private final Context context;
+
+    public XalamNativeBridge(Context context) {
+        this.context = context;
+    }
+
+    @JavascriptInterface
+    public String getCapabilitiesJson() {
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("isApk", true);
+            obj.put("exoPlayer", true);
+            obj.put("hardwareDecode", true);
+            obj.put("dvrInternal", true);
+            obj.put("dvrUsb", true);
+            obj.put("dvrNas", true);
+            obj.put("externalPlayer", true);
+            obj.put("androidApi", Build.VERSION.SDK_INT);
+            JSONArray usbArr = new JSONArray();
+            List<String> usbs = XalamDvrService.discoverUsbDirs(context);
+            for (String p : usbs) usbArr.put(p);
+            obj.put("usbPaths", usbArr);
+        } catch (Exception ignored) {}
+        return obj.toString();
+    }
+
+    @JavascriptInterface
+    public boolean openExoPlayer(
+        String url,
+        String title,
+        String bufferPreset,
+        String preferredAudioLang,
+        boolean hardwareDecode
+    ) {
+        try {
+            Intent intent = new Intent(context, XalamNativePlayerActivity.class);
+            intent.putExtra(XalamNativePlayerActivity.EXTRA_URL, url);
+            intent.putExtra(XalamNativePlayerActivity.EXTRA_TITLE, title);
+            intent.putExtra(XalamNativePlayerActivity.EXTRA_BUFFER, bufferPreset);
+            intent.putExtra(XalamNativePlayerActivity.EXTRA_AUDIO_LANG, preferredAudioLang);
+            intent.putExtra(XalamNativePlayerActivity.EXTRA_HW_DECODE, hardwareDecode);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean openExternalPlayer(String url, String title) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.parse(url), "video/*");
+            intent.putExtra("title", title);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(intent, "Ouvrir avec un lecteur externe");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(chooser);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String startDvrRecording(
+        String url,
+        String channelName,
+        String storageTarget,
+        String customPath,
+        int maxMinutes
+    ) {
+        try {
+            Intent intent = new Intent(context, XalamDvrService.class);
+            intent.setAction(XalamDvrService.ACTION_START);
+            intent.putExtra(XalamDvrService.EXTRA_URL, url);
+            intent.putExtra(XalamDvrService.EXTRA_CHANNEL, channelName);
+            intent.putExtra(XalamDvrService.EXTRA_TARGET, storageTarget);
+            intent.putExtra(XalamDvrService.EXTRA_CUSTOM_PATH, customPath);
+            intent.putExtra(XalamDvrService.EXTRA_MAX_MINUTES, maxMinutes);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+            JSONObject resp = XalamDvrService.getStatusJson();
+            resp.put("ok", true);
+            resp.put("recording", true);
+            return resp.toString();
+        } catch (Exception e) {
+            JSONObject err = new JSONObject();
+            try {
+                err.put("ok", false);
+                err.put("error", e.getMessage());
+            } catch (Exception ignored) {}
+            return err.toString();
+        }
+    }
+
+    @JavascriptInterface
+    public String stopDvrRecording() {
+        try {
+            Intent intent = new Intent(context, XalamDvrService.class);
+            intent.setAction(XalamDvrService.ACTION_STOP);
+            context.startService(intent);
+        } catch (Exception ignored) {}
+        return XalamDvrService.getStatusJson().toString();
+    }
+
+    @JavascriptInterface
+    public String getDvrStatusJson() {
+        return XalamDvrService.getStatusJson().toString();
+    }
+
+    @JavascriptInterface
+    public String listDvrRecordingsJson() {
+        return XalamDvrService.listRecordings(context).toString();
+    }
+
+    @JavascriptInterface
+    public boolean playLocalRecording(String filePath, String title) {
+        return openExoPlayer(filePath, title, "balanced", "auto", true);
+    }
+
+    @JavascriptInterface
+    public boolean deleteRecording(String filePath) {
+        try {
+            File f = new File(filePath);
+            return f.exists() && f.isFile() && f.delete();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}
+`;
+  fs.writeFileSync(path.join(javaPkgDir, 'XalamNativeBridge.java'), nativeBridgeJava, 'utf8');
+
+  // 4d. MainActivity.java wired with XalamNativeBridge
   const fireTvMainActivity = `${pkgLine}
 
 import android.os.Bundle;
@@ -181,6 +929,8 @@ import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private boolean nativeBridgeAttached = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -197,6 +947,10 @@ public class MainActivity extends BridgeActivity {
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             settings.setDomStorageEnabled(true);
+            if (!nativeBridgeAttached) {
+                webView.addJavascriptInterface(new XalamNativeBridge(this), "XalamAndroidNative");
+                nativeBridgeAttached = true;
+            }
             webView.setFocusable(true);
             webView.setFocusableInTouchMode(true);
             webView.requestFocus();
@@ -232,5 +986,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
   fs.writeFileSync(mainActivityPath, fireTvMainActivity, 'utf8');
-  console.log(`✓ MainActivity.java optimisé pour Fire TV (lecture auto HLS + écran actif + bouton Retour) : ${path.relative(rootDir, mainActivityPath)}`);
+  console.log(
+    `✓ Classes natives APK générées (ExoPlayer matériel Media3 + Service DVR USB/Interne + Pont JS) dans ${path.relative(rootDir, javaPkgDir)}`
+  );
 }

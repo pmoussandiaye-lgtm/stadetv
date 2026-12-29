@@ -11,9 +11,11 @@ import {
 } from './m3uParser';
 import { computeProgramMetrics, getCurrentProgramForChannel, mapXtreamListings, parseXtreamLiveUrl } from './epgEngine';
 import {
+  buildChannelDedupeKey,
   buildXtreamSeriesEpisodeUrl,
   buildXtreamVodStreamUrl,
   computeBackNavigationAction,
+  deduplicateChannels,
   extractChannelCountries,
   extractChannelGroups,
   filterChannelsForTv,
@@ -22,6 +24,7 @@ import {
   isChannelParentallyLocked,
   isScopeParentallyLocked,
   isValidFourDigitPin,
+  parseXtreamUrlCredentials,
   pushRecentChannelId,
   resolveChannelByZapDigits,
   resolveInitialWelcomeVisible,
@@ -241,7 +244,7 @@ test('Catalog mode filtering isolates strictly Xtream channels and VOD in xtream
     country: 'Sénégal',
     countryCode: 'SN',
     category: 'Sport',
-    streamUrl: 'https://example.org/live.m3u8',
+    streamUrl: `https://example.org/${id}.m3u8`,
     backdropKey: 'football',
     quality: '1080p',
     language: 'Français',
@@ -677,6 +680,187 @@ test('Player control helpers handle VOD & live DVR seek clamping, speed, aspect,
   assert.equal(formatPlayerTime(3665), '1:01:05');
   assert.equal(formatPlayerTime(-5), '00:00');
 });
+
+test('Channel deduplication collapses French quality/prefix/backup duplicates while preserving distinct channels', () => {
+  assert.equal(buildChannelDedupeKey('FR| TF1 4K', 'France'), 'tf1::france');
+  assert.equal(buildChannelDedupeKey('|FR| VIP - TF1 FHD', 'France'), 'tf1::france');
+  assert.equal(buildChannelDedupeKey('TF1 HD (Backup 2)', 'France'), 'tf1::france');
+  assert.equal(buildChannelDedupeKey('France 24 Français', 'France'), 'france 24::france');
+  assert.equal(buildChannelDedupeKey('FR - France 24 (1080p)', 'France'), 'france 24::france');
+  assert.equal(buildChannelDedupeKey('FR| BFMTV FHD', 'France'), 'bfm tv::france');
+  assert.equal(buildChannelDedupeKey('BFM TV', 'France'), 'bfm tv::france');
+  assert.equal(buildChannelDedupeKey('BFM Business', 'France'), 'bfm business::france');
+  assert.equal(buildChannelDedupeKey('France 2 FHD', 'France'), 'france 2::france');
+  assert.equal(buildChannelDedupeKey('France 3 FHD', 'France'), 'france 3::france');
+  assert.equal(buildChannelDedupeKey('FR| CANAL+ FHD', 'France'), 'canal+::france');
+  assert.equal(buildChannelDedupeKey('FR| Canal Plus SD', 'France'), 'canal+::france');
+  assert.equal(buildChannelDedupeKey('FR| CANAL+ FOOT HD', 'France'), 'canal+ foot::france');
+  assert.equal(buildChannelDedupeKey('beIN Sports 1 HD', 'France'), 'bein sports 1::france');
+  assert.equal(buildChannelDedupeKey('beIN Sports 2 HD', 'France'), 'bein sports 2::france');
+
+  const mk = (
+    id: string,
+    name: string,
+    country: string,
+    quality: SportsChannel['quality'],
+    streamUrl: string,
+    sourceId = 'xtream-1'
+  ): SportsChannel => ({
+    id,
+    name,
+    shortCode: 'TV',
+    country,
+    countryCode: country === 'France' ? 'FR' : 'PT',
+    category: 'Divertissement',
+    streamUrl,
+    backdropKey: 'football',
+    quality,
+    language: 'Français',
+    isFreePublic: false,
+    catchupDays: 0,
+    sourceId,
+    sourceName: 'Test',
+    status: sourceId === 'builtin' ? 'verified' : 'untested',
+    description: '',
+  });
+
+  const input: SportsChannel[] = [
+    mk('tf1-sd', 'FR| TF1 SD', 'France', 'HD', 'https://srv/1.m3u8'),
+    mk('tf1-4k', 'FR| TF1 4K', 'France', '4K', 'https://srv/2.m3u8'),
+    mk('tf1-bkp', 'FR| TF1 FHD BACKUP', 'France', '1080p', 'https://srv/3.m3u8'),
+    mk('f2-hd', 'FR| France 2 HD', 'France', '720p', 'https://srv/4.m3u8'),
+    mk('f3-hd', 'FR| France 3 HD', 'France', '720p', 'https://srv/5.m3u8'),
+    mk('bfm-imp', 'FR| BFMTV (720p)', 'France', '720p', 'https://srv/6.m3u8', 'iptv-org-fr'),
+    mk('bfm-builtin', 'BFM TV', 'France', 'HD', 'https://official/bfm.m3u8', 'builtin'),
+    mk('bfm-biz', 'BFM Business', 'France', 'HD', 'https://official/bfmbiz.m3u8', 'builtin'),
+    mk('eur-fr', 'Euronews Français', 'France', '720p', 'https://official/eur-fr.m3u8', 'builtin'),
+    mk('eur-pt', 'Euronews Português', 'Portugal', '720p', 'https://official/eur-pt.m3u8', 'builtin'),
+  ];
+
+  const deduped = deduplicateChannels(input);
+  assert.equal(deduped.length, 7);
+  assert.equal(deduped[0].id, 'tf1-4k');
+  assert.equal(deduped.some((c) => c.id === 'f2-hd'), true);
+  assert.equal(deduped.some((c) => c.id === 'f3-hd'), true);
+  assert.equal(deduped.some((c) => c.id === 'bfm-builtin'), true);
+  assert.equal(deduped.some((c) => c.id === 'bfm-imp'), false);
+  assert.equal(deduped.some((c) => c.id === 'bfm-biz'), true);
+  assert.equal(deduped.some((c) => c.id === 'eur-fr'), true);
+  assert.equal(deduped.some((c) => c.id === 'eur-pt'), true);
+});
+
+test('Live TV search filters accent-insensitively across catalog and parseXtreamUrlCredentials extracts host/user/pass', () => {
+  const sample: SportsChannel[] = [
+    {
+      id: 'bfm-tv',
+      number: 101,
+      name: 'BFM TV',
+      shortCode: 'BFM',
+      country: 'France',
+      countryCode: 'FR',
+      category: 'Actualités',
+      streamUrl: 'https://srv/bfm.m3u8',
+      backdropKey: 'football',
+      quality: 'HD',
+      language: 'Français',
+      isFreePublic: true,
+      catchupDays: 0,
+      sourceId: 'builtin',
+      sourceName: 'Catalogue',
+      status: 'verified',
+      description: '',
+    },
+    {
+      id: 'a2i-sn',
+      number: 40,
+      name: 'A2i TV Sénégal',
+      shortCode: 'A2I',
+      country: 'Sénégal',
+      countryCode: 'SN',
+      category: 'Divertissement',
+      streamUrl: 'https://srv/a2i.m3u8',
+      backdropKey: 'football',
+      quality: '1080p',
+      language: 'Français',
+      isFreePublic: true,
+      catchupDays: 0,
+      sourceId: 'builtin',
+      sourceName: 'Catalogue',
+      status: 'verified',
+      description: '',
+    },
+    {
+      id: 'quran-sa',
+      number: 144,
+      name: 'Saudi Quran TV (La Mecque)',
+      shortCode: 'QRN',
+      country: 'Arabie Saoudite',
+      countryCode: 'SA',
+      category: 'Islamique',
+      streamUrl: 'https://srv/quran.m3u8',
+      backdropKey: 'football',
+      quality: '1080p',
+      language: 'Arabe',
+      isFreePublic: true,
+      catchupDays: 0,
+      sourceId: 'builtin',
+      sourceName: 'Catalogue',
+      status: 'verified',
+      description: '',
+    },
+  ];
+
+  // Searching ignores the selected country tab and matches accents + multi-tokens
+  const bySenegalNoAccent = filterChannelsForTv(sample, {
+    browseMode: 'country',
+    selectedCountry: 'France',
+    selectedCategory: 'Tous',
+    selectedGroup: 'Tous',
+    hasProviderGroups: false,
+    searchQuery: 'senegal',
+  });
+  assert.deepEqual(
+    bySenegalNoAccent.map((c) => c.id),
+    ['a2i-sn']
+  );
+
+  const byMultiToken = filterChannelsForTv(sample, {
+    browseMode: 'country',
+    selectedCountry: 'France',
+    selectedCategory: 'Tous',
+    selectedGroup: 'Tous',
+    hasProviderGroups: false,
+    searchQuery: 'quran mecque',
+  });
+  assert.deepEqual(
+    byMultiToken.map((c) => c.id),
+    ['quran-sa']
+  );
+
+  // Xtream M3U URL credential extraction
+  const parsedM3u = parseXtreamUrlCredentials(
+    'http://iptv.xalam-host.example:8080/get.php?username=moussa42&password=Secret99!&type=m3u_plus&output=ts'
+  );
+  assert.deepEqual(parsedM3u, {
+    serverUrl: 'http://iptv.xalam-host.example:8080',
+    username: 'moussa42',
+    password: 'Secret99!',
+  });
+
+  const parsedApi = parseXtreamUrlCredentials(
+    'https://portal.example.org/player_api.php?username=user1&password=pw1'
+  );
+  assert.deepEqual(parsedApi, {
+    serverUrl: 'https://portal.example.org',
+    username: 'user1',
+    password: 'pw1',
+  });
+
+  assert.equal(parseXtreamUrlCredentials('http://portal.example.org:8080'), null);
+  assert.equal(parseXtreamUrlCredentials('not a url'), null);
+});
+
+
 
 
 

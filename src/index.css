@@ -6,6 +6,53 @@
     --font-display: 'Oswald', ui-sans-serif, system-ui, sans-serif;
     --font-sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --xalam-accent: #d9381e;
+    --xalam-accent-bright: #ff5a36;
+    --xalam-accent-hover: #b82d16;
+    --xalam-accent-soft: rgba(217, 56, 30, 0.16);
+    --xalam-focus-glow: rgba(240, 78, 50, 0.35);
+    --xalam-bg-deep: #0a0c0f;
+    --xalam-bg-panel: #0d0f12;
+  }
+
+  html[data-theme-accent='cinema'] {
+    --xalam-accent: #2563eb;
+    --xalam-accent-bright: #60a5fa;
+    --xalam-accent-hover: #1d4ed8;
+    --xalam-accent-soft: rgba(37, 99, 235, 0.18);
+    --xalam-focus-glow: rgba(37, 99, 235, 0.4);
+    --xalam-bg-deep: #070c16;
+    --xalam-bg-panel: #0b1220;
+  }
+
+  html[data-theme-accent='stadium'] {
+    --xalam-accent: #059669;
+    --xalam-accent-bright: #34d399;
+    --xalam-accent-hover: #047857;
+    --xalam-accent-soft: rgba(5, 150, 105, 0.18);
+    --xalam-focus-glow: rgba(16, 185, 129, 0.4);
+    --xalam-bg-deep: #07110d;
+    --xalam-bg-panel: #0b1712;
+  }
+
+  html[data-theme-accent='gold'] {
+    --xalam-accent: #d97706;
+    --xalam-accent-bright: #fbbf24;
+    --xalam-accent-hover: #b45309;
+    --xalam-accent-soft: rgba(217, 119, 6, 0.18);
+    --xalam-focus-glow: rgba(217, 119, 6, 0.4);
+    --xalam-bg-deep: #100d07;
+    --xalam-bg-panel: #17120a;
+  }
+
+  html[data-theme-accent='violet'] {
+    --xalam-accent: #7c3aed;
+    --xalam-accent-bright: #a78bfa;
+    --xalam-accent-hover: #6d28d9;
+    --xalam-accent-soft: rgba(124, 58, 237, 0.2);
+    --xalam-focus-glow: rgba(124, 58, 237, 0.42);
+    --xalam-bg-deep: #090611;
+    --xalam-bg-panel: #100b1d;
   }
 
   html {
@@ -27,6 +74,49 @@
   }
 }
 
+/* Dynamic Xalam Theme Accent Re-tinting across all broadcast accents & dark surfaces */
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .bg-\[\#D9381E\],
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .hover\:bg-\[\#D9381E\]:hover {
+  background-color: var(--xalam-accent) !important;
+}
+
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .hover\:bg-\[\#B82D16\]:hover {
+  background-color: var(--xalam-accent-hover) !important;
+}
+
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .bg-\[\#D9381E\]\/15,
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .bg-\[\#D9381E\]\/20,
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .bg-\[\#D9381E\]\/10 {
+  background-color: var(--xalam-accent-soft) !important;
+}
+
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .border-\[\#D9381E\],
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .hover\:border-\[\#D9381E\]:hover,
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .border-\[\#D9381E\]\/50,
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .border-\[\#D9381E\]\/70 {
+  border-color: var(--xalam-accent) !important;
+}
+
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .text-\[\#D9381E\],
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .text-\[\#FF5A36\],
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .text-\[\#FF7B5C\] {
+  color: var(--xalam-accent-bright) !important;
+}
+
+html[data-theme-accent]:not([data-theme-accent='obsidian']) .accent-\[\#D9381E\] {
+  accent-color: var(--xalam-accent) !important;
+}
+
+html.dark[data-theme-accent]:not([data-theme-accent='obsidian']) .dark\:bg-\[\#0A0C0F\],
+html.dark[data-theme-accent]:not([data-theme-accent='obsidian']) .bg-\[\#0A0C0F\] {
+  background-color: var(--xalam-bg-deep) !important;
+}
+
+html.dark[data-theme-accent]:not([data-theme-accent='obsidian']) .dark\:bg-\[\#0D0F12\],
+html.dark[data-theme-accent]:not([data-theme-accent='obsidian']) .bg-\[\#0D0F12\] {
+  background-color: var(--xalam-bg-panel) !important;
+}
+
 /* Smart TV / Fire TV 10-foot high-visibility D-Pad focus ring */
 .tv-mode button:focus,
 .tv-mode a:focus,
@@ -34,9 +124,9 @@
 .tv-mode select:focus,
 .tv-mode [tabindex]:focus,
 .tv-mode *:focus-visible {
-  outline: 3px solid #f04e32 !important;
+  outline: 3px solid var(--xalam-accent-bright) !important;
   outline-offset: -2px !important;
-  box-shadow: inset 0 0 0 2px #ffffff, 0 0 0 3px rgba(240, 78, 50, 0.35) !important;
+  box-shadow: inset 0 0 0 2px #ffffff, 0 0 0 3px var(--xalam-focus-glow) !important;
   position: relative;
   z-index: 20;
 }

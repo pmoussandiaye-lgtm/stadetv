@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
+  Activity,
+  ArrowLeftRight,
   Check,
   ChevronLeft,
   ChevronRight,
+  Circle,
+  Cpu,
   Maximize,
   Minimize,
   Pause,
@@ -13,6 +17,7 @@ import {
   RotateCcw,
   RotateCw,
   ShieldAlert,
+  Square,
   Star,
   Timer,
   Volume2,
@@ -33,6 +38,29 @@ import {
   formatPlayerTime,
   type AspectMode,
 } from '../utils/playerControls';
+import {
+  DEFAULT_WATERMARK_CONFIG,
+  type ChannelWatermarkConfig,
+} from '../utils/channelBranding';
+import {
+  BUFFER_PRESET_META,
+  DEFAULT_PRO_SETTINGS,
+  getHlsBufferConfig,
+  pickInitialQualityLevel,
+  pickPreferredAudioTrack,
+  type ProPlayerSettings,
+} from '../utils/proSettings';
+import { XalamWatermark } from './XalamWatermark';
+import {
+  formatDvrDuration,
+  getNativeDvrStatus,
+  isAndroidApkEnvironment,
+  launchExternalAndroidPlayer,
+  launchNativeExoPlayer,
+  sanitizeDvrFilename,
+  startNativeDvr,
+  stopNativeDvr,
+} from '../utils/nativeAndroidBridge';
 
 export interface VideoPlayerPlaybackState {
   isPlaying: boolean;
@@ -91,6 +119,10 @@ interface VideoPlayerProps {
   onSaveReplayProgress: (replayId: string, seconds: number) => void;
   tvMode: boolean;
   compactTv?: boolean;
+  watermarkConfig?: ChannelWatermarkConfig;
+  proSettings?: ProPlayerSettings;
+  recallChannel?: SportsChannel | null;
+  onRecallChannel?: () => void;
   controlRef?: React.MutableRefObject<VideoPlayerHandle | null>;
   onPlaybackStateChange?: (state: VideoPlayerPlaybackState) => void;
 }
@@ -111,6 +143,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onSaveReplayProgress,
   tvMode,
   compactTv = false,
+  watermarkConfig = DEFAULT_WATERMARK_CONFIG,
+  proSettings = DEFAULT_PRO_SETTINGS,
+  recallChannel = null,
+  onRecallChannel,
   controlRef,
   onPlaybackStateChange,
 }) => {
@@ -142,7 +178,234 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [usingFallbackStream, setUsingFallbackStream] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [osdVisible, setOsdVisible] = useState(true);
+  const [statsOsdOpen, setStatsOsdOpen] = useState(proSettings.showStreamStatsOsd);
+  const [streamStats, setStreamStats] = useState<{
+    resolution: string;
+    bitrateMbps: string;
+    bufferAheadSec: number;
+    droppedFrames: number;
+    totalFrames: number;
+  }>({
+    resolution: '—',
+    bitrateMbps: '—',
+    bufferAheadSec: 0,
+    droppedFrames: 0,
+    totalFrames: 0,
+  });
   const osdTimerRef = useRef<number | null>(null);
+
+  const activeTitle = replayItem ? replayItem.title : channel?.name || 'Sélectionnez une chaîne';
+  const activeUrl = replayItem ? replayItem.streamUrl : channel?.streamUrl || '';
+  const fallbackUrl = replayItem ? RELIABLE_FALLBACK_HLS : channel?.fallbackStreamUrl || RELIABLE_FALLBACK_HLS;
+  const backdropSrc = SPORT_BACKDROPS[replayItem ? replayItem.backdropKey : channel?.backdropKey || 'football'];
+
+  const [dvrRecording, setDvrRecording] = useState(false);
+  const [dvrElapsedSec, setDvrElapsedSec] = useState(0);
+  const [dvrNotice, setDvrNotice] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+
+  useEffect(() => {
+    setStatsOsdOpen(proSettings.showStreamStatsOsd);
+  }, [proSettings.showStreamStatsOsd]);
+
+  useEffect(() => {
+    if (!dvrRecording) return;
+    const timer = window.setInterval(() => {
+      if (isAndroidApkEnvironment()) {
+        const st = getNativeDvrStatus();
+        if (st) {
+          setDvrElapsedSec(st.elapsedSec || 0);
+          if (!st.recording) {
+            setDvrRecording(false);
+            setDvrNotice(
+              st.error
+                ? st.error
+                : `Enregistrement DVR terminé : ${st.filePath || 'Dossier DVR'}`
+            );
+          }
+          return;
+        }
+      }
+      setDvrElapsedSec((sec) => sec + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [dvrRecording]);
+
+  const handleToggleDvr = () => {
+    if (!activeUrl) return;
+    setDvrNotice(null);
+
+    if (dvrRecording) {
+      if (isAndroidApkEnvironment()) {
+        const res = stopNativeDvr();
+        setDvrRecording(false);
+        setDvrElapsedSec(0);
+        setDvrNotice(
+          res.status?.filePath
+            ? `Enregistrement DVR sauvegardé : ${res.status.filePath}`
+            : 'Enregistrement DVR arrêté et enregistré.'
+        );
+        return;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      setDvrRecording(false);
+      setDvrElapsedSec(0);
+      return;
+    }
+
+    if (isAndroidApkEnvironment()) {
+      const res = startNativeDvr({
+        url: activeUrl,
+        channelName: activeTitle,
+        storageTarget: proSettings.dvrStorageTarget,
+        customPath: proSettings.dvrCustomPath,
+        maxMinutes: proSettings.dvrMaxMinutes,
+      });
+      if (!res.ok) {
+        setDvrNotice(res.message || 'Impossible de démarrer l’enregistrement DVR.');
+        return;
+      }
+      setDvrElapsedSec(0);
+      setDvrRecording(true);
+      setDvrNotice(
+        `DVR actif (${proSettings.dvrStorageTarget === 'usb' ? 'Clé USB' : proSettings.dvrStorageTarget === 'nas' ? 'NAS' : 'Mémoire TV'})`
+      );
+      return;
+    }
+
+    // Browser fallback DVR capture via video.captureStream + MediaRecorder
+    const video = videoRef.current as (HTMLVideoElement & {
+      captureStream?: () => MediaStream;
+      mozCaptureStream?: () => MediaStream;
+    }) | null;
+
+    if (!video || typeof MediaRecorder === 'undefined') {
+      setDvrNotice(
+        'L’enregistrement DVR natif sur USB/NAS est intégré dans l’APK Fire TV / Android (Paramètres → APK · DVR).'
+      );
+      return;
+    }
+
+    try {
+      const captureFn = video.captureStream || video.mozCaptureStream;
+      if (!captureFn) {
+        setDvrNotice(
+          'Capture web non prise en charge sur ce navigateur — utilisez l’APK Fire TV pour enregistrer sur USB/NAS.'
+        );
+        return;
+      }
+      const stream = captureFn.call(video);
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+        ? 'video/webm;codecs=vp8,opus'
+        : MediaRecorder.isTypeSupported('video/webm')
+          ? 'video/webm'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recordedChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+        }
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunksRef.current, { type: mimeType || 'video/webm' });
+        recordedChunksRef.current = [];
+        if (blob.size > 0) {
+          const dlUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = dlUrl;
+          a.download = `${sanitizeDvrFilename(activeTitle)}.webm`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(dlUrl);
+          setDvrNotice(`Enregistrement téléchargé : ${sanitizeDvrFilename(activeTitle)}.webm`);
+        } else {
+          setDvrNotice(
+            'Flux protégé en capture navigateur — utilisez l’APK Fire TV pour enregistrer en .TS sur USB/NAS.'
+          );
+        }
+      };
+      recorder.start(1000);
+      mediaRecorderRef.current = recorder;
+      setDvrElapsedSec(0);
+      setDvrRecording(true);
+    } catch {
+      setDvrNotice(
+        'Ce flux nécessite l’enregistrement DVR natif de l’APK Fire TV / Android (USB, NAS ou mémoire interne).'
+      );
+    }
+  };
+
+  const handleOpenHardwareDecoder = () => {
+    if (!activeUrl) return;
+    setDvrNotice(null);
+    if (proSettings.decoderMode === 'apk_external') {
+      const res = launchExternalAndroidPlayer(activeUrl, activeTitle);
+      if (!res.ok) setDvrNotice(res.message || 'Lecteur externe disponible uniquement sur l’APK Android.');
+      return;
+    }
+    const res = launchNativeExoPlayer({
+      url: activeUrl,
+      title: activeTitle,
+      bufferPreset: proSettings.bufferPreset,
+      preferredAudioLang: proSettings.preferredAudioLang,
+      hardwareDecode: proSettings.hardwareDecode,
+    });
+    if (!res.ok) {
+      setDvrNotice(
+        res.message ||
+          'Décodage matériel Media3/ExoPlayer intégré dans l’APK Fire TV / Android (Paramètres → APK · DVR).'
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (!statsOsdOpen) return;
+    const sample = () => {
+      const video = videoRef.current;
+      const hls = hlsRef.current;
+      if (!video) return;
+      const w = video.videoWidth || 0;
+      const h = video.videoHeight || 0;
+      const resolution = w > 0 && h > 0 ? `${w}×${h}` : '—';
+      let bufferAheadSec = 0;
+      try {
+        const buf = video.buffered;
+        const ct = video.currentTime || 0;
+        for (let i = 0; i < buf.length; i++) {
+          if (buf.start(i) <= ct + 0.5 && buf.end(i) >= ct) {
+            bufferAheadSec = Math.max(0, Math.round((buf.end(i) - ct) * 10) / 10);
+            break;
+          }
+        }
+      } catch {
+        // Ignore
+      }
+      let bitrateMbps = '—';
+      if (hls && hls.levels && hls.levels.length > 0) {
+        const lvlIdx = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel;
+        const lvl = hls.levels[lvlIdx];
+        if (lvl && lvl.bitrate > 0) {
+          bitrateMbps = `${(lvl.bitrate / 1000000).toFixed(2)} Mbps`;
+        }
+      }
+      let droppedFrames = 0;
+      let totalFrames = 0;
+      if (typeof video.getVideoPlaybackQuality === 'function') {
+        const q = video.getVideoPlaybackQuality();
+        droppedFrames = q.droppedVideoFrames || 0;
+        totalFrames = q.totalVideoFrames || 0;
+      }
+      setStreamStats({ resolution, bitrateMbps, bufferAheadSec, droppedFrames, totalFrames });
+    };
+    sample();
+    const id = window.setInterval(sample, 1500);
+    return () => window.clearInterval(id);
+  }, [statsOsdOpen, activeUrl]);
 
   const pokeOsd = () => {
     setOsdVisible(true);
@@ -165,11 +428,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
     };
   }, [isFullscreen, isPlaying, playerState, channel?.id, replayItem?.id]);
-
-  const activeTitle = replayItem ? replayItem.title : channel?.name || 'Sélectionnez une chaîne';
-  const activeUrl = replayItem ? replayItem.streamUrl : channel?.streamUrl || '';
-  const fallbackUrl = replayItem ? RELIABLE_FALLBACK_HLS : channel?.fallbackStreamUrl || RELIABLE_FALLBACK_HLS;
-  const backdropSrc = SPORT_BACKDROPS[replayItem ? replayItem.backdropKey : channel?.backdropKey || 'football'];
 
   useEffect(() => {
     setUsingFallbackStream(false);
@@ -261,12 +519,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
 
     const startHls = () => {
+      const bufferCfg = getHlsBufferConfig(proSettings.bufferPreset, Boolean(replayItem));
       const hls = new Hls({
         enableWorker: true,
-        lowLatencyMode: !replayItem,
-        backBufferLength: 60,
-        manifestLoadingTimeOut: 7000,
-        fragLoadingTimeOut: 7000,
+        lowLatencyMode: bufferCfg.lowLatencyMode,
+        maxBufferLength: bufferCfg.maxBufferLength,
+        maxMaxBufferLength: bufferCfg.maxMaxBufferLength,
+        backBufferLength: bufferCfg.backBufferLength,
+        liveSyncDurationCount: bufferCfg.liveSyncDurationCount,
+        manifestLoadingTimeOut: bufferCfg.manifestLoadingTimeOut,
+        fragLoadingTimeOut: bufferCfg.fragLoadingTimeOut,
       });
       hlsRef.current = hls;
       hls.loadSource(targetUrl);
@@ -276,9 +538,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (cancelled) return;
         const parsedLevels = data.levels.map((lvl, idx) => ({
           index: idx,
+          height: lvl.height || 0,
           label: lvl.height ? `${lvl.height}p` : `${Math.round(lvl.bitrate / 1000)}k`,
         }));
-        setLevels(parsedLevels);
+        setLevels(parsedLevels.map(({ index, label }) => ({ index, label })));
+        const preferredLevel = pickInitialQualityLevel(parsedLevels, proSettings.maxQuality);
+        if (preferredLevel >= 0) {
+          hls.currentLevel = preferredLevel;
+          setActiveLevel(preferredLevel);
+        }
         startPlayback();
       });
 
@@ -287,9 +555,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         const tracks = (data.audioTracks || []).map((t, idx) => ({
           id: typeof t.id === 'number' ? t.id : idx,
           label: t.name || t.lang || `Audio ${idx + 1}`,
+          lang: t.lang || '',
         }));
-        setAudioTracks(tracks);
-        setActiveAudioTrack(hls.audioTrack);
+        setAudioTracks(tracks.map(({ id, label }) => ({ id, label })));
+        const preferredAudioId = pickPreferredAudioTrack(tracks, proSettings.preferredAudioLang);
+        if (preferredAudioId !== null && preferredAudioId !== hls.audioTrack) {
+          hls.audioTrack = preferredAudioId;
+          setActiveAudioTrack(preferredAudioId);
+        } else {
+          setActiveAudioTrack(hls.audioTrack);
+        }
       });
 
       hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_event, data) => {
@@ -305,7 +580,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       hls.on(Hls.Events.ERROR, (_event, data) => {
         // hls.js retries transient errors itself; only fatal ones need handling
         if (!data.fatal || cancelled) return;
-        if (recoveries < 3 && hls.levels.length > 0) {
+        const maxRecoveries = proSettings.autoReconnect ? 5 : 1;
+        if (recoveries < maxRecoveries && hls.levels.length > 0) {
           recoveries += 1;
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
             hls.recoverMediaError();
@@ -354,7 +630,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       video.load();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeUrl, retryCount, usingFallbackStream, fallbackUrl, replayItem?.id]);
+  }, [activeUrl, retryCount, usingFallbackStream, fallbackUrl, replayItem?.id, proSettings.bufferPreset, proSettings.maxQuality, proSettings.preferredAudioLang, proSettings.autoReconnect]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -784,7 +1060,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             isFullscreen && !osdVisible ? 'opacity-0' : 'opacity-100'
           }`}
         >
-          <div className="min-w-0 flex items-center gap-3">
+          <div className="min-w-0 flex items-center gap-2.5 pr-36 sm:pr-44">
             {replayItem ? (
               <span className="font-mono-num text-[11px] font-semibold tracking-wider text-amber-400 whitespace-nowrap shrink-0">
                 REPLAY
@@ -799,26 +1075,40 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <span className="font-mono-num text-xs text-white/70 shrink-0">{chNum}</span>
             )}
             <span className="text-sm font-medium tracking-tight truncate">{activeTitle}</span>
-          </div>
-
-          <div className="pointer-events-auto flex items-center gap-2 shrink-0">
-            {replayItem && (
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={onExitReplay}
-                className="px-3 py-1 text-xs font-medium bg-white/15 hover:bg-white/25 text-white transition-colors whitespace-nowrap"
-              >
-                Retour au direct
-              </button>
-            )}
             {channel && !replayItem && (
-              <span className="text-[11px] font-mono-num text-white/75 hidden sm:inline">
-                {channel.country} · {channel.quality}
+              <span className="text-[11px] font-mono-num text-white/65 hidden md:inline whitespace-nowrap shrink-0">
+                · {channel.country} · {channel.quality}
               </span>
             )}
           </div>
         </div>
+
+        {/* Persistent Broadcast Xalam Logo Watermark Across All Channels */}
+        <XalamWatermark
+          config={watermarkConfig}
+          hasTopBar={!(isFullscreen && !osdVisible)}
+          hasBottomControls={!(isFullscreen && !osdVisible)}
+        />
+
+        {/* On-Demand Technical Stream Info OSD (TiviMate / OTT Navigator style) */}
+        {statsOsdOpen && (
+          <div
+            data-testid="stream-info-osd"
+            className="pointer-events-none absolute top-11 left-3 z-20 bg-[#08090B]/85 border border-white/15 px-3 py-2 text-[11px] font-mono-num text-white/90 space-y-0.5 shadow-lg"
+          >
+            <div className="flex items-center gap-2 text-[#FF5A36] font-semibold uppercase tracking-wider text-[10px]">
+              <Activity className="w-3 h-3" />
+              <span>Info Flux · {BUFFER_PRESET_META[proSettings.bufferPreset].label}</span>
+            </div>
+            <div>Résolution : <span className="text-white">{streamStats.resolution}</span> · Débit : <span className="text-white">{streamStats.bitrateMbps}</span></div>
+            <div>
+              Tampon : <span className="text-white">{streamStats.bufferAheadSec.toFixed(1)} s</span>
+              {streamStats.totalFrames > 0 && (
+                <> · Images perdues : <span className="text-white">{streamStats.droppedFrames}/{streamStats.totalFrames}</span></>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Center Buffering / Error / Play Gate */}
         {(playerState === 'loading' || playerState === 'error' || !isPlaying) && (
@@ -1061,6 +1351,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     </button>
                   )}
 
+                  {!replayItem && recallChannel && onRecallChannel && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      data-testid="player-recall-btn"
+                      onClick={onRecallChannel}
+                      aria-label={`Revenir sur ${recallChannel.name}`}
+                      title={`Recall : ${recallChannel.name}`}
+                      className="px-2 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-[#FF5A36]" />
+                      <span className="hidden lg:inline max-w-[92px] truncate">{recallChannel.name}</span>
+                    </button>
+                  )}
+
                   <div className="inline-flex items-center gap-1.5 pl-0.5">
                     <button
                       type="button"
@@ -1181,6 +1487,74 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     <span>{sleepLabel}</span>
                   </button>
 
+                  <button
+                    type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
+                    data-testid="player-dvr-rec-btn"
+                    onClick={handleToggleDvr}
+                    aria-pressed={dvrRecording}
+                    aria-label={dvrRecording ? 'Arrêter l’enregistrement DVR' : 'Enregistrer (DVR)'}
+                    title={
+                      dvrRecording
+                        ? 'Arrêter l’enregistrement DVR'
+                        : 'Enregistrer la chaîne en DVR (USB / NAS / Local)'
+                    }
+                    className={`px-2 h-8 border text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                      dvrRecording
+                        ? 'border-red-500 bg-red-600 text-white animate-pulse'
+                        : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
+                    }`}
+                  >
+                    {dvrRecording ? (
+                      <>
+                        <Square className="w-2.5 h-2.5 fill-current" />
+                        <span>{formatDvrDuration(dvrElapsedSec)}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Circle className="w-2.5 h-2.5 fill-red-500 text-red-500" />
+                        <span>REC</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
+                    data-testid="player-hw-decode-btn"
+                    onClick={handleOpenHardwareDecoder}
+                    aria-label="Ouvrir avec le décodeur matériel ExoPlayer APK"
+                    title={
+                      proSettings.decoderMode === 'apk_external'
+                        ? 'Ouvrir dans VLC / MX Player (APK)'
+                        : 'Ouvrir dans ExoPlayer Matériel Media3 (APK)'
+                    }
+                    className="px-2 h-8 border border-white/15 bg-black/60 hover:bg-white/20 text-white/90 text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <Cpu className="w-3 h-3" />
+                    <span>HW</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
+                    data-testid="player-stats-osd-btn"
+                    onClick={() => setStatsOsdOpen((v) => !v)}
+                    aria-pressed={statsOsdOpen}
+                    aria-label="Afficher les informations techniques du flux"
+                    title="Info technique du flux (résolution, débit, tampon)"
+                    className={`w-8 h-8 border inline-flex items-center justify-center shrink-0 transition-colors ${
+                      statsOsdOpen
+                        ? 'border-[#D9381E] bg-[#D9381E]/30 text-white'
+                        : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
+                    }`}
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                  </button>
+
                   {canPiP && (
                     <button
                       type="button"
@@ -1238,6 +1612,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           );
         })()}
       </div>
+
+      {/* DVR / Hardware Decoder Notice */}
+      {dvrNotice && (
+        <div
+          role="status"
+          data-testid="player-dvr-notice"
+          className="px-4 py-2 text-xs bg-[#121316] text-white border-b border-[#D9381E] flex items-center justify-between gap-3"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0 truncate">
+            <Cpu className="w-3.5 h-3.5 text-[#FF5A36] shrink-0" />
+            <span className="truncate">{dvrNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setDvrNotice(null)}
+            className="font-semibold text-[#FF5A36] hover:underline whitespace-nowrap shrink-0"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
 
       {/* Sleep Timer Triggered Notice */}
       {sleepPausedNotice && (

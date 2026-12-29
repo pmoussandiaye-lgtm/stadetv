@@ -11,12 +11,18 @@ import {
 import type { SportsChannel } from '../types/iptv';
 import { SPORT_BACKDROPS } from '../data/mediaAssets';
 import { isNativeApp } from '../utils/xtreamImport';
+import {
+  DEFAULT_WATERMARK_CONFIG,
+  type ChannelWatermarkConfig,
+} from '../utils/channelBranding';
+import { XalamWatermark } from './XalamWatermark';
 
 interface MultiViewPlayerProps {
   channels: SportsChannel[];
   initialChannelIds: string[];
   onOpenInMainPlayer: (channel: SportsChannel) => void;
   onExitMultiView: () => void;
+  watermarkConfig?: ChannelWatermarkConfig;
 }
 
 interface TileProps {
@@ -24,6 +30,7 @@ interface TileProps {
   channel: SportsChannel | null;
   allChannels: SportsChannel[];
   isAudioActive: boolean;
+  watermarkConfig: ChannelWatermarkConfig;
   onFocusAudio: () => void;
   onChangeChannel: (channelId: string) => void;
   onMaximize: (channel: SportsChannel) => void;
@@ -34,6 +41,7 @@ const MultiViewTile: React.FC<TileProps> = ({
   channel,
   allChannels,
   isAudioActive,
+  watermarkConfig,
   onFocusAudio,
   onChangeChannel,
   onMaximize,
@@ -171,6 +179,8 @@ const MultiViewTile: React.FC<TileProps> = ({
           </span>
         </div>
 
+        <XalamWatermark config={watermarkConfig} compact={true} />
+
         {failed && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 text-xs text-white/90">
             Chaîne indisponible
@@ -231,6 +241,7 @@ export const MultiViewPlayer: React.FC<MultiViewPlayerProps> = ({
   initialChannelIds,
   onOpenInMainPlayer,
   onExitMultiView,
+  watermarkConfig = DEFAULT_WATERMARK_CONFIG,
 }) => {
   const [layout, setLayout] = useState<2 | 4>(4);
   const [activeAudioSlot, setActiveAudioSlot] = useState<number>(0);
@@ -327,6 +338,7 @@ export const MultiViewPlayer: React.FC<MultiViewPlayerProps> = ({
               channel={ch}
               allChannels={channels}
               isAudioActive={activeAudioSlot === slotIdx}
+              watermarkConfig={watermarkConfig}
               onFocusAudio={() => setActiveAudioSlot(slotIdx)}
               onChangeChannel={(id) => handleChangeSlotChannel(slotIdx, id)}
               onMaximize={onOpenInMainPlayer}

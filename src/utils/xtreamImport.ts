@@ -9,7 +9,7 @@ import {
   normalizeXtreamBaseUrl,
   pickBackdropKey,
 } from './m3uParser';
-import { buildXtreamVodStreamUrl } from './iptvFeatures';
+import { buildXtreamVodStreamUrl, deduplicateChannels } from './iptvFeatures';
 import { sanitizeSafeMediaUrl } from './urlSecurity';
 import { decodeBase64OrPlain } from './tvNavigation';
 
@@ -244,6 +244,7 @@ export async function connectXtreamAccount(input: XtreamConnectInput): Promise<X
       };
     }
   );
+  const dedupedChannels = deduplicateChannels(mappedChannels);
 
   const mappedVodMovies: VodMovieItem[] = (data.vodStreams || []).map(
     (
@@ -303,7 +304,7 @@ export async function connectXtreamAccount(input: XtreamConnectInput): Promise<X
     })
   );
 
-  if (mappedChannels.length === 0 && mappedVodMovies.length === 0 && mappedSeries.length === 0) {
+  if (dedupedChannels.length === 0 && mappedVodMovies.length === 0 && mappedSeries.length === 0) {
     throw new Error('Connexion réussie, mais aucun flux direct ou VOD trouvé sur ce compte Xtream.');
   }
 
@@ -319,7 +320,7 @@ export async function connectXtreamAccount(input: XtreamConnectInput): Promise<X
     xtreamMaxConnections: data.maxConnections ?? null,
     xtreamVodCount: mappedVodMovies.length,
     xtreamSeriesCount: mappedSeries.length,
-    channelCount: mappedChannels.length,
+    channelCount: dedupedChannels.length,
     addedAt: nowIso,
     lastSyncAt: nowIso,
     status: 'active',
@@ -327,7 +328,7 @@ export async function connectXtreamAccount(input: XtreamConnectInput): Promise<X
 
   return {
     source,
-    channels: mappedChannels,
+    channels: dedupedChannels,
     vodPayload: {
       sourceId,
       movies: mappedVodMovies,

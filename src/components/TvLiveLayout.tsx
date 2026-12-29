@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Globe, Layers, Play, RefreshCw, Star } from 'lucide-react';
+import { Clock, EyeOff, Globe, Layers, Play, RefreshCw, Search, Star, X } from 'lucide-react';
 import type { EpgProgram, ReplayItem, SportsChannel, TvCategory } from '../types/iptv';
 import type { CountrySummary, TvBrowseMode } from '../utils/iptvFeatures';
 import { formatHourMinute, getCurrentProgramForChannel } from '../utils/epgEngine';
+import type { ChannelWatermarkConfig } from '../utils/channelBranding';
+import type { ProPlayerSettings } from '../utils/proSettings';
 import { VideoPlayer, type VideoPlayerHandle } from './VideoPlayer';
 
 interface TvLiveLayoutProps {
@@ -41,6 +43,15 @@ interface TvLiveLayoutProps {
   onRefreshXtream?: () => void;
   onOpenWelcome: () => void;
   onEnterAppCatalog: () => void;
+  searchQuery?: string;
+  onSearchQueryChange?: (value: string) => void;
+  watermarkConfig?: ChannelWatermarkConfig;
+  proSettings?: ProPlayerSettings;
+  recentChannels?: SportsChannel[];
+  recallChannel?: SportsChannel | null;
+  onRecallChannel?: () => void;
+  hiddenCountryCount?: number;
+  onOpenSettings?: () => void;
 }
 
 export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
@@ -79,10 +90,20 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
   onRefreshXtream,
   onOpenWelcome,
   onEnterAppCatalog,
+  searchQuery = '',
+  onSearchQueryChange,
+  watermarkConfig,
+  proSettings,
+  recentChannels = [],
+  recallChannel = null,
+  onRecallChannel,
+  hiddenCountryCount = 0,
+  onOpenSettings,
 }) => {
   const playerControlRef = useRef<VideoPlayerHandle | null>(null);
   const groupListRef = useRef<HTMLDivElement | null>(null);
   const channelListRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const didInitialFocusRef = useRef(false);
 
   // Use provider bouquets when present (Xtream / M3U) in category mode, otherwise TV categories
@@ -102,10 +123,13 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
     [countries]
   );
 
-  const filterTabs = useMemo<Array<{ value: string; label: string; count?: number }>>(() => {
+  const filterTabs = useMemo<Array<{ value: string; label: string; count?: number; isRecent?: boolean }>>(() => {
     if (browseMode === 'country') {
       return [
         { value: 'Tous', label: 'Tous', count: totalCountriesChannelCount },
+        ...(recentChannels.length > 0
+          ? [{ value: '__RECENT__', label: 'Récents', count: recentChannels.length, isRecent: true }]
+          : []),
         ...countries.map((c) => ({
           value: c.country,
           label: c.country,
@@ -117,17 +141,17 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
       return ['Tous', ...allGroups].map((g) => ({ value: g, label: g }));
     }
     return categories.map((c) => ({ value: c, label: c }));
-  }, [browseMode, countries, totalCountriesChannelCount, useProviderGroups, allGroups, categories]);
+  }, [browseMode, countries, totalCountriesChannelCount, recentChannels.length, useProviderGroups, allGroups, categories]);
 
   // Reset group list scroll when switching between Pays and Catégories/Bouquets
   useEffect(() => {
     groupListRef.current?.scrollTo({ top: 0 });
   }, [browseMode]);
 
-  // Reset channel list scroll to top whenever filter changes
+  // Reset channel list scroll to top whenever filter or search changes
   useEffect(() => {
     channelListRef.current?.scrollTo({ top: 0 });
-  }, [browseMode, selectedCountry, selectedCategory, selectedGroup]);
+  }, [browseMode, selectedCountry, selectedCategory, selectedGroup, searchQuery]);
 
   // Auto-focus active channel when entering TV Live view so Fire TV remote works immediately
   useEffect(() => {
@@ -200,19 +224,26 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
 
   const isFav = activeChannel ? favoriteIds.has(activeChannel.id) : false;
   const chNum = String(activeChannel?.number || activeChannelIndex + 1).padStart(2, '0');
-  const showCountryDividers = browseMode === 'country' && selectedCountry === 'Tous';
-  const activeFilterHeading =
-    browseMode === 'country'
-      ? selectedCountry === 'Tous'
-        ? 'Tous les pays'
-        : selectedCountry
-      : useProviderGroups
-        ? selectedGroup === 'Tous'
-          ? 'Tous les bouquets'
-          : selectedGroup
-        : selectedCategory === 'Tous'
-          ? 'Toutes catégories'
-          : selectedCategory;
+  const hasSearch = searchQuery.trim().length > 0;
+  const isRecentTab = browseMode === 'country' && selectedCountry === '__RECENT__' && !hasSearch;
+  const displayedChannels = isRecentTab ? recentChannels : channels;
+  const showCountryDividers =
+    hasSearch || (browseMode === 'country' && selectedCountry === 'Tous');
+  const activeFilterHeading = hasSearch
+    ? `Recherche : « ${searchQuery.trim()} »`
+    : isRecentTab
+      ? 'Récemment regardées'
+      : browseMode === 'country'
+        ? selectedCountry === 'Tous'
+          ? 'Tous les pays'
+          : selectedCountry
+        : useProviderGroups
+          ? selectedGroup === 'Tous'
+            ? 'Tous les bouquets'
+            : selectedGroup
+          : selectedCategory === 'Tous'
+            ? 'Toutes catégories'
+            : selectedCategory;
 
   return (
     <div
@@ -317,7 +348,12 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                       : 'bg-transparent text-[#C8CBD2] hover:bg-[#15181F] hover:text-white'
                   }`}
                 >
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate inline-flex items-center gap-1.5">
+                    {item.isRecent && (
+                      <Clock className={`w-3 h-3 shrink-0 ${isSelected ? 'text-white' : 'text-[#FF5A36]'}`} />
+                    )}
+                    <span className="truncate">{item.label}</span>
+                  </span>
                   {item.count !== undefined && (
                     <span
                       className={`text-[10px] font-mono-num shrink-0 ${
@@ -331,6 +367,20 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
               );
             })}
           </div>
+
+          {hiddenCountryCount > 0 && onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="shrink-0 px-2.5 py-2 border-t border-[#22252A] bg-[#111316] hover:bg-[#181B22] text-[10px] text-[#9699A0] hover:text-white flex items-center justify-between gap-1.5 transition-colors"
+            >
+              <span className="inline-flex items-center gap-1 truncate">
+                <EyeOff className="w-3 h-3 text-[#FF5A36] shrink-0" />
+                <span className="truncate">{hiddenCountryCount} pays masqué(s)</span>
+              </span>
+              <span className="text-[#FF5A36] font-semibold shrink-0">Gérer</span>
+            </button>
+          )}
         </aside>
 
         {/* COLUMN 2: Vertical Numbered Channel List */}
@@ -339,48 +389,108 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
           className="w-[59%] sm:w-[228px] lg:w-[268px] xl:w-[300px] h-full flex flex-col bg-[#0D0F12] shrink-0"
         >
           {/* Active Country / Category Header */}
-          <div className="h-[44px] px-2.5 border-b border-[#22252A] bg-[#111316] flex items-center justify-between gap-2 shrink-0">
+          <div className="h-[40px] px-2.5 border-b border-[#22252A] bg-[#111316] flex items-center justify-between gap-2 shrink-0">
             <span className="text-xs font-semibold text-[#F3F2EE] truncate">
               {catalogMode === 'xtream_only' && activeXtreamName && activeFilterHeading === 'Tous les pays'
                 ? activeXtreamName
                 : activeFilterHeading}
             </span>
             <span className="text-[11px] font-mono-num text-[#8E929B] shrink-0">
-              {channels.length} ch.
+              {displayedChannels.length} ch.
             </span>
           </div>
+
+          {/* Fast Live Channel Search Bar */}
+          {onSearchQueryChange && (
+            <div className="px-2 py-1.5 border-b border-[#22252A] bg-[#0B0D10] shrink-0">
+              <div className="relative flex items-center">
+                <Search
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-[#7E828C] absolute left-2.5 pointer-events-none"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => onSearchQueryChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      onSearchQueryChange('');
+                      e.currentTarget.blur();
+                    } else if (e.key === 'ArrowDown') {
+                      const firstChannel = channelListRef.current?.querySelector<HTMLButtonElement>(
+                        '[data-tv-zone="channels"]'
+                      );
+                      if (firstChannel) {
+                        e.preventDefault();
+                        firstChannel.focus({ preventScroll: true });
+                      }
+                    } else if (e.key === 'Enter' && displayedChannels.length > 0) {
+                      e.preventDefault();
+                      onSelectChannel(displayedChannels[0]);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="Rechercher une chaîne..."
+                  aria-label="Rechercher une chaîne TV en direct"
+                  data-testid="live-channel-search-input"
+                  className="w-full h-8 pl-8 pr-7 bg-[#13161C] border border-[#262A32] focus:border-[#D9381E] text-xs text-[#F3F2EE] placeholder:text-[#7E828C] focus:outline-none transition-colors"
+                />
+                {hasSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSearchQueryChange('');
+                      searchInputRef.current?.focus();
+                    }}
+                    aria-label="Effacer la recherche"
+                    data-testid="live-channel-search-clear"
+                    className="absolute right-1 w-6 h-6 flex items-center justify-center text-[#9699A0] hover:text-white transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Single-button-per-row Channel List for 100% reliable Fire TV D-pad */}
           <div
             ref={channelListRef}
             className="flex-1 overflow-y-auto divide-y divide-[#1A1D23] thin-scrollbar"
           >
-            {channels.length === 0 ? (
+            {displayedChannels.length === 0 ? (
               <div className="p-5 text-center space-y-3">
-                <p className="text-xs text-[#9699A0]">Aucune chaîne dans cette sélection.</p>
+                <p className="text-xs text-[#9699A0]">
+                  {hasSearch
+                    ? `Aucune chaîne trouvée pour « ${searchQuery.trim()} ».`
+                    : 'Aucune chaîne dans cette sélection.'}
+                </p>
                 <button
                   type="button"
                   data-tv-zone="channels"
                   data-tv-index={0}
                   onClick={() => {
+                    onSearchQueryChange?.('');
                     onSelectCountry('Tous');
                     onSelectGroup('Tous');
                     onSelectCategory('Tous');
                   }}
                   className="px-3.5 py-2 bg-[#D9381E] text-white text-xs font-semibold"
                 >
-                  Toutes les chaînes
+                  {hasSearch ? 'Effacer la recherche' : 'Toutes les chaînes'}
                 </button>
               </div>
             ) : (
-              channels.map((ch, idx) => {
+              displayedChannels.map((ch, idx) => {
                 const isActive = !activeReplay && ch.id === activeChannel?.id;
                 const isRowFav = favoriteIds.has(ch.id);
                 const liveProg = getCurrentProgramForChannel(epgPrograms, ch.id);
                 const numLabel = String(ch.number || idx + 1).padStart(2, '0');
                 const countryLabel = ch.country?.trim() || 'International';
                 const prevCountryLabel =
-                  idx > 0 ? channels[idx - 1].country?.trim() || 'International' : null;
+                  idx > 0 ? displayedChannels[idx - 1].country?.trim() || 'International' : null;
                 const showHeader = showCountryDividers && countryLabel !== prevCountryLabel;
                 const countryMeta = countryCountMap.get(countryLabel);
 
@@ -478,6 +588,10 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
             onSaveReplayProgress={onSaveReplayProgress}
             tvMode={true}
             compactTv={true}
+            watermarkConfig={watermarkConfig}
+            proSettings={proSettings}
+            recallChannel={recallChannel}
+            onRecallChannel={onRecallChannel}
             controlRef={playerControlRef}
           />
         </div>

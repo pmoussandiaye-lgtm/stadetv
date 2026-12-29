@@ -1,4 +1,4 @@
-name: Build Fire TV & Android APK
+name: Build Fire TV & Android Release APK
 
 on:
   push:
@@ -14,7 +14,7 @@ on:
 
 jobs:
   build-apk:
-    name: Compiler Xalam Pro APK (Fire TV & Android)
+    name: Compiler Xalam Pro Release APK (Fire TV & Android)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -48,20 +48,40 @@ jobs:
           fi
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
 
-      # Même clé de signature à chaque compilation : l’APK se met à jour sans désinstaller
-      - name: Restaurer la clé de signature
+      # Clé Release persistante (soit via Secrets GitHub, soit générée et mise en cache pour mettre à jour Fire TV sans désinstaller)
+      - name: Restaurer le keystore Release Xalam Pro
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: stadetv-signing-key-v1
+          path: ~/.android/xalam-release.keystore
+          key: xalam-release-signing-key-v1
 
-      - name: Créer la clé de signature si absente
+      - name: Préparer la clé de signature Release
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10950 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > ~/.android/active-release.keystore
+            echo "KEYSTORE_PATH=$HOME/.android/active-release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASS=${ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${ANDROID_KEY_ALIAS:-xalamrelease}" >> "$GITHUB_ENV"
+            echo "KEY_PASS=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=secret-release" >> "$GITHUB_ENV"
+          else
+            if [ ! -f ~/.android/xalam-release.keystore ]; then
+              keytool -genkeypair -keystore ~/.android/xalam-release.keystore \
+                -storepass xalampro2026 -keypass xalampro2026 \
+                -alias xalamrelease -keyalg RSA -keysize 2048 -validity 10950 \
+                -dname "CN=Xalam Pro,OU=Broadcast,O=Xalam,C=SN"
+            fi
+            echo "KEYSTORE_PATH=$HOME/.android/xalam-release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASS=xalampro2026" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=xalamrelease" >> "$GITHUB_ENV"
+            echo "KEY_PASS=xalampro2026" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=cached-release" >> "$GITHUB_ENV"
           fi
 
       - name: Installer les dépendances
@@ -79,29 +99,35 @@ jobs:
           node scripts/configure-firetv-android.mjs
           npx cap sync android
 
-      - name: Compiler l’APK installable (Debug signé)
+      - name: Compiler et signer l’APK Release (zipalign + apksigner v2/v3)
         working-directory: android
         run: |
           chmod +x gradlew
-          export ANDROID_USER_HOME="$HOME/.android"
-          ./gradlew assembleDebug --no-daemon
-          ATTENDU=$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey 2>/dev/null | sha256sum | cut -d' ' -f1)
-          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          OBTENU=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -m1 'SHA-256' | awk '{print $NF}')
-          echo "Signature attendue : $ATTENDU / obtenue : $OBTENU"
-          test "$ATTENDU" = "$OBTENU"
+          ./gradlew assembleRelease --no-daemon
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release.apk"
+          fi
+          mkdir -p ../release-apk
+          "$BUILD_TOOLS/zipalign" -f -v 4 "$UNSIGNED_APK" ../release-apk/xalam-aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out ../release-apk/Xalam-Pro-FireTV.apk \
+            ../release-apk/xalam-aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs ../release-apk/Xalam-Pro-FireTV.apk
+          rm -f ../release-apk/xalam-aligned.apk
+          cp ../release-apk/Xalam-Pro-FireTV.apk ../release-apk/StadeTV-Pro-FireTV.apk
+          ls -lh ../release-apk/
 
-      - name: Préparer l’APK final
-        run: |
-          mkdir -p release-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/StadeTV-Pro-FireTV.apk
-          ls -lh release-apk/StadeTV-Pro-FireTV.apk
-
-      - name: Publier l’APK téléchargeable
+      - name: Publier l’APK Release téléchargeable
         uses: actions/upload-artifact@v4
         with:
-          name: StadeTV-Pro-FireTV-APK
-          path: release-apk/StadeTV-Pro-FireTV.apk
+          name: Xalam-Pro-FireTV-Release-APK
+          path: release-apk/Xalam-Pro-FireTV.apk
           retention-days: 30
 
       - name: Publier l’APK en lien direct permanent (GitHub Release)
@@ -109,24 +135,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest release-apk/StadeTV-Pro-FireTV.apk --clobber
-            gh release edit latest --title "Xalam Pro — Fire TV & Android APK"
+            gh release upload latest release-apk/Xalam-Pro-FireTV.apk release-apk/StadeTV-Pro-FireTV.apk --clobber
+            gh release edit latest --title "Xalam Pro — Fire TV & Android Release APK"
           else
-            gh release create latest release-apk/StadeTV-Pro-FireTV.apk \
+            gh release create latest release-apk/Xalam-Pro-FireTV.apk release-apk/StadeTV-Pro-FireTV.apk \
               --latest \
-              --title "Xalam Pro — Fire TV & Android APK" \
-              --notes "Téléchargement direct pour Downloader (Amazon Fire TV) et Android."
+              --title "Xalam Pro — Fire TV & Android Release APK" \
+              --notes "APK Release signé (v2/v3) avec logo Xalam Pro transparent et bannière Fire TV. Téléchargement direct pour Downloader (Amazon Fire TV) et Android."
           fi
 
       - name: Résumé d’installation Fire TV
         run: |
-          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/StadeTV-Pro-FireTV.apk"
+          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Xalam-Pro-FireTV.apk"
           {
-            echo "### Xalam Pro — APK Fire TV & Android prêt"
+            echo "### Xalam Pro — APK Release Fire TV & Android prêt"
+            echo ""
+            echo "**Mode de signature :** \`${SIGNING_MODE}\`"
             echo ""
             echo "**Lien direct pour Downloader (Fire TV) :**"
             echo "\`${DIRECT_URL}\`"
             echo ""
             echo "1. Sur votre **Fire TV**, activez **Paramètres → Ma Fire TV → Options pour les développeurs → Installer des applications inconnues** pour **Downloader**."
             echo "2. Ouvrez **Downloader**, saisissez le lien direct ci-dessus, puis cliquez sur **Installer**."
+            echo ""
+            echo "> Optionnel : pour utiliser votre propre certificat Release privé, ajoutez les secrets GitHub \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\` et \`ANDROID_KEY_PASSWORD\`."
           } >> "$GITHUB_STEP_SUMMARY"

@@ -6,6 +6,7 @@ import {
   KeyRound,
   Lock,
   Plus,
+  Settings,
   X,
 } from 'lucide-react';
 import type {
@@ -74,6 +75,29 @@ import {
   type DpadDirection,
   type TvZone,
 } from './utils/tvNavigation';
+import {
+  WATERMARK_STORAGE_KEY,
+  normalizeWatermarkConfig,
+  type ChannelWatermarkConfig,
+} from './utils/channelBranding';
+import {
+  PRO_SETTINGS_STORAGE_KEY,
+  applyEpgOffsetToPrograms,
+  buildXalamBackupPayload,
+  filterHiddenChannels,
+  findDueProgramReminders,
+  normalizeProSettings,
+  type ProPlayerSettings,
+  type XalamBackupPayload,
+} from './utils/proSettings';
+import { XalamBrandMark } from './components/XalamWatermark';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
+import {
+  DEFAULT_PROMO_SHOWCASE,
+  PROMO_SHOWCASE_STORAGE_KEY,
+  normalizePromoShowcase,
+  type PromoShowcaseConfig,
+} from './utils/promoApps';
 
 const STORAGE_KEYS = {
   CUSTOM_CHANNELS: 'stadetv_custom_channels_v2',
@@ -234,6 +258,8 @@ export default function App() {
   );
   const [section, setSection] = useState<AppSection>('live');
   const [sourcesModalOpen, setSourcesModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('player');
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [parentalModal, setParentalModal] = useState<{
     open: boolean;
@@ -277,7 +303,18 @@ export default function App() {
   const [parental, setParental] = useState<ParentalConfig>(() =>
     readStorage<ParentalConfig>(STORAGE_KEYS.PARENTAL, DEFAULT_PARENTAL)
   );
+  const [watermarkConfig, setWatermarkConfig] = useState<ChannelWatermarkConfig>(() =>
+    normalizeWatermarkConfig(readStorage<unknown>(WATERMARK_STORAGE_KEY, null))
+  );
+  const [proSettings, setProSettings] = useState<ProPlayerSettings>(() =>
+    normalizeProSettings(readStorage<unknown>(PRO_SETTINGS_STORAGE_KEY, null))
+  );
+  const [promoShowcase, setPromoShowcase] = useState<PromoShowcaseConfig>(() =>
+    normalizePromoShowcase(readStorage<unknown>(PROMO_SHOWCASE_STORAGE_KEY, DEFAULT_PROMO_SHOWCASE))
+  );
+  const [liveSearchQuery, setLiveSearchQuery] = useState('');
   const [sessionUnlocked, setSessionUnlocked] = useState(false);
+  const firedReminderIdsRef = useRef<Set<string>>(new Set());
 
   const [xtreamVodMovies, setXtreamVodMovies] = useState<VodMovieItem[]>(() =>
     readStorage<VodMovieItem[]>(STORAGE_KEYS.XTREAM_VOD_MOVIES, [])
@@ -314,7 +351,7 @@ export default function App() {
     [xtreamSources, activeXtreamSourceId]
   );
 
-  const allChannels = useMemo<SportsChannel[]>(() => {
+  const unfilteredCatalogChannels = useMemo<SportsChannel[]>(() => {
     const base = WORLD_FREE_SPORTS_CHANNELS.map((ch) => {
       const override = builtinStatuses[ch.id];
       return override ? { ...ch, status: override.status, latencyMs: override.latencyMs } : ch;
@@ -327,6 +364,11 @@ export default function App() {
       activeXtreamSourceId
     );
   }, [customChannels, builtinStatuses, sources, catalogMode, activeXtreamSourceId]);
+
+  const allChannels = useMemo<SportsChannel[]>(() => {
+    const visible = filterHiddenChannels(unfilteredCatalogChannels, proSettings);
+    return visible.length > 0 ? visible : unfilteredCatalogChannels;
+  }, [unfilteredCatalogChannels, proSettings]);
 
   const { movies: allVodMovies, series: allVodSeries } = useMemo(
     () =>
@@ -341,7 +383,20 @@ export default function App() {
     [xtreamVodMovies, xtreamVodSeries, catalogMode, activeXtreamSourceId]
   );
 
-  const [activeChannelId, setActiveChannelId] = useState<string>(WORLD_FREE_SPORTS_CHANNELS[0].id);
+  const [activeChannelId, setActiveChannelId] = useState<string>(() => {
+    const savedSettings = normalizeProSettings(readStorage<unknown>(PRO_SETTINGS_STORAGE_KEY, null));
+    if (savedSettings.startOnLastChannel) {
+      const savedRecent = readStorage<string[]>(STORAGE_KEYS.RECENT_CHANNELS, []);
+      if (savedRecent.length > 0 && savedRecent[0]) {
+        return savedRecent[0];
+      }
+    }
+    return WORLD_FREE_SPORTS_CHANNELS[0].id;
+  });
+  const [previousChannelId, setPreviousChannelId] = useState<string | null>(() => {
+    const savedRecent = readStorage<string[]>(STORAGE_KEYS.RECENT_CHANNELS, []);
+    return savedRecent.length > 1 ? savedRecent[1] : null;
+  });
   const [activeReplay, setActiveReplay] = useState<ReplayItem | null>(null);
 
   const [browseMode, setBrowseMode] = useState<TvBrowseMode>(() =>
@@ -387,6 +442,12 @@ export default function App() {
   useEffect(() => {
     writeStorage(STORAGE_KEYS.PARENTAL, parental);
   }, [parental]);
+  useEffect(() => {
+    writeStorage(WATERMARK_STORAGE_KEY, watermarkConfig);
+  }, [watermarkConfig]);
+  useEffect(() => {
+    writeStorage(PROMO_SHOWCASE_STORAGE_KEY, promoShowcase);
+  }, [promoShowcase]);
   useEffect(() => {
     writeStorage(STORAGE_KEYS.CATALOG_MODE, catalogMode);
   }, [catalogMode]);
@@ -525,6 +586,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    document.documentElement.dataset.themeAccent = proSettings.themePreset;
+  }, [proSettings.themePreset]);
+
+  useEffect(() => {
     window.scrollTo({ top: 0 });
   }, [showWelcomeScreen]);
 
@@ -553,7 +618,11 @@ export default function App() {
   // Real guide only: programmes come from the user's own Xtream provider
   const [epgByChannel, setEpgByChannel] = useState<Record<string, EpgProgram[]>>({});
   const epgRequestedAtRef = useRef<Map<string, number>>(new Map());
-  const epgPrograms = useMemo(() => Object.values(epgByChannel).flat(), [epgByChannel]);
+  const rawEpgPrograms = useMemo(() => Object.values(epgByChannel).flat(), [epgByChannel]);
+  const epgPrograms = useMemo(
+    () => applyEpgOffsetToPrograms(rawEpgPrograms, proSettings.epgOffsetHours),
+    [rawEpgPrograms, proSettings.epgOffsetHours]
+  );
   const guideChannels = useMemo(
     () => allChannels.filter((c) => c.sourceId.startsWith('xtream-') && parseXtreamLiveUrl(c.streamUrl) !== null),
     [allChannels]
@@ -573,6 +642,16 @@ export default function App() {
     }
   }, []);
 
+  const allUnfilteredCountries = useMemo(
+    () => extractChannelCountries(unfilteredCatalogChannels),
+    [unfilteredCatalogChannels]
+  );
+
+  const allUnfilteredGroups = useMemo(
+    () => extractChannelGroups(unfilteredCatalogChannels),
+    [unfilteredCatalogChannels]
+  );
+
   const availableCountries = useMemo(
     () => extractChannelCountries(allChannels),
     [allChannels]
@@ -583,6 +662,14 @@ export default function App() {
     return extractChannelGroups(subset);
   }, [allChannels, selectedCategory]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(PRO_SETTINGS_STORAGE_KEY, JSON.stringify(proSettings));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [proSettings]);
+
   const filteredChannels = useMemo(
     () =>
       filterChannelsForTv(allChannels, {
@@ -591,8 +678,17 @@ export default function App() {
         selectedCategory,
         selectedGroup,
         hasProviderGroups: allGroups.length > 0,
+        searchQuery: liveSearchQuery,
       }),
-    [allChannels, browseMode, selectedCountry, selectedCategory, selectedGroup, allGroups.length]
+    [
+      allChannels,
+      browseMode,
+      selectedCountry,
+      selectedCategory,
+      selectedGroup,
+      allGroups.length,
+      liveSearchQuery,
+    ]
   );
 
   const activeChannel = useMemo(
@@ -636,7 +732,12 @@ export default function App() {
 
   const activateChannelDirectly = useCallback((ch: SportsChannel) => {
     setActiveReplay(null);
-    setActiveChannelId(ch.id);
+    setActiveChannelId((currentId) => {
+      if (currentId && currentId !== ch.id) {
+        setPreviousChannelId(currentId);
+      }
+      return ch.id;
+    });
     setRecentChannelIds((prev) => pushRecentChannelId(prev, ch.id, 10));
     setSection('live');
     if (!tvMode) {
@@ -654,6 +755,21 @@ export default function App() {
     },
     [parental, sessionUnlocked, requestUnlockFor, activateChannelDirectly]
   );
+
+  const recallChannel = useMemo(() => {
+    const candidateId =
+      previousChannelId && previousChannelId !== activeChannel?.id
+        ? previousChannelId
+        : recentChannelIds.find((id) => id !== activeChannel?.id) || null;
+    if (!candidateId) return null;
+    return allChannels.find((c) => c.id === candidateId) || null;
+  }, [previousChannelId, recentChannelIds, activeChannel?.id, allChannels]);
+
+  const handleRecallChannel = useCallback(() => {
+    if (recallChannel) {
+      handleSelectChannel(recallChannel);
+    }
+  }, [recallChannel, handleSelectChannel]);
 
   const handleNavigateSection = useCallback(
     (next: AppSection) => {
@@ -709,7 +825,7 @@ export default function App() {
       showWelcomeScreen,
       hasZapDigits: Boolean(zapDigits),
       isFullscreen: Boolean(document.fullscreenElement),
-      hasOpenModal: sourcesModalOpen || accountModalOpen || parentalModal.open,
+      hasOpenModal: sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open,
       hasActiveReplay: Boolean(activeReplay),
       section,
     });
@@ -724,6 +840,7 @@ export default function App() {
         return true;
       case 'close_modal':
         if (sourcesModalOpen) setSourcesModalOpen(false);
+        if (settingsModalOpen) setSettingsModalOpen(false);
         if (accountModalOpen) setAccountModalOpen(false);
         if (parentalModal.open) setParentalModal((p) => ({ ...p, open: false }));
         return true;
@@ -744,6 +861,7 @@ export default function App() {
     showWelcomeScreen,
     zapDigits,
     sourcesModalOpen,
+    settingsModalOpen,
     accountModalOpen,
     parentalModal.open,
     activeReplay,
@@ -771,7 +889,15 @@ export default function App() {
         return;
       }
 
-      if (showWelcomeScreen || isTyping || sourcesModalOpen || accountModalOpen || parentalModal.open) return;
+      if (showWelcomeScreen || isTyping || sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open) return;
+
+      if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (recallChannel) {
+          e.preventDefault();
+          handleRecallChannel();
+        }
+        return;
+      }
 
       if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -880,11 +1006,14 @@ export default function App() {
     showWelcomeScreen,
     sourcesModalOpen,
     accountModalOpen,
+    settingsModalOpen,
     parentalModal.open,
     zapDigits,
     zapChannel,
     commitNumericZap,
     handleBackNavigation,
+    recallChannel,
+    handleRecallChannel,
   ]);
 
   const zapPreviewChannel = useMemo(
@@ -1302,12 +1431,104 @@ export default function App() {
     setThemeMode((prev) => (prev === 'auto' ? 'dark' : prev === 'dark' ? 'light' : 'auto'));
   };
 
+  // Scheduled EPG / Match Reminder watcher with optional auto-switch
+  useEffect(() => {
+    if (alerts.length === 0) return;
+    const checkDue = () => {
+      const due = findDueProgramReminders(alerts, Date.now(), firedReminderIdsRef.current, 5);
+      for (const al of due) {
+        firedReminderIdsRef.current.add(al.id);
+        fireToastAlert(`Rappel : ${al.title}`, al.subtitle, al.channelId);
+        if (proSettings.autoSwitchOnReminder && al.channelId) {
+          const targetCh = allChannels.find((c) => c.id === al.channelId);
+          if (targetCh) {
+            handleSelectChannel(targetCh);
+          }
+        }
+      }
+    };
+    checkDue();
+    const timer = window.setInterval(checkDue, 30000);
+    return () => window.clearInterval(timer);
+  }, [alerts, proSettings.autoSwitchOnReminder, allChannels, handleSelectChannel]);
+
+  const handleExportBackup = useCallback((): XalamBackupPayload => {
+    return buildXalamBackupPayload({
+      settings: proSettings,
+      watermark: watermarkConfig,
+      promoShowcase,
+      parental,
+      favoriteFolders,
+      sources,
+      customChannels,
+      recentChannelIds,
+      alerts,
+    });
+  }, [
+    proSettings,
+    watermarkConfig,
+    promoShowcase,
+    parental,
+    favoriteFolders,
+    sources,
+    customChannels,
+    recentChannelIds,
+    alerts,
+  ]);
+
+  const handleImportBackup = useCallback((payload: XalamBackupPayload) => {
+    setProSettings(payload.settings);
+    setWatermarkConfig(payload.watermark);
+    if (payload.promoShowcase) setPromoShowcase(payload.promoShowcase);
+    if (payload.parental) setParental(payload.parental);
+    if (payload.favoriteFolders && payload.favoriteFolders.length > 0) {
+      setFavoriteFolders(payload.favoriteFolders);
+    }
+    if (payload.customChannels) {
+      setCustomChannels(payload.customChannels);
+    }
+    if (payload.sources) {
+      const nonBuiltin = payload.sources.filter((s) => s.type !== 'builtin');
+      setSources([...DEFAULT_SOURCES, ...nonBuiltin]);
+    }
+    if (payload.recentChannelIds) {
+      setRecentChannelIds(payload.recentChannelIds);
+    }
+    if (payload.alerts) {
+      setAlerts(payload.alerts);
+    }
+  }, []);
+
   const tvNavItems: Array<{ id: AppSection; label: string }> = [
     { id: 'live', label: 'Direct' },
+    { id: 'multiview', label: 'Multi-Vues' },
     { id: 'vod', label: 'VOD' },
     { id: 'epg', label: 'Guide TV' },
     { id: 'favorites', label: 'Favoris' },
   ];
+
+  const settingsModalNode = settingsModalOpen ? (
+    <SettingsModal
+      settings={proSettings}
+      onChangeSettings={setProSettings}
+      themeMode={themeMode}
+      onChangeThemeMode={setThemeMode}
+      promoShowcase={promoShowcase}
+      onChangePromoShowcase={setPromoShowcase}
+      initialTab={settingsInitialTab}
+      allCountries={allUnfilteredCountries}
+      allGroups={allUnfilteredGroups}
+      alerts={alerts}
+      onRemoveAlert={(id) => setAlerts((prev) => prev.filter((a) => a.id !== id))}
+      parental={parental}
+      onOpenParental={() => setParentalModal({ open: true, mode: 'settings' })}
+      userEmail={user?.email || null}
+      onOpenAccount={() => setAccountModalOpen(true)}
+      onExportBackup={handleExportBackup}
+      onImportBackup={handleImportBackup}
+      onClose={() => setSettingsModalOpen(false)}
+    />
+  ) : null;
 
   if (showWelcomeScreen) {
     return (
@@ -1322,6 +1543,15 @@ export default function App() {
           refreshingSourceId={refreshingSourceId}
           autoLaunchMode={autoLaunchMode}
           themeMode={themeMode}
+          promoShowcase={promoShowcase}
+          onOpenPromoSettings={() => {
+            setSettingsInitialTab('promos');
+            setSettingsModalOpen(true);
+          }}
+          onOpenSettings={() => {
+            setSettingsInitialTab('player');
+            setSettingsModalOpen(true);
+          }}
           onCycleTheme={cycleThemeMode}
           onEnterAppCatalog={handleEnterAppCatalog}
           onEnterSavedXtreamOnly={handleEnterSavedXtreamOnly}
@@ -1329,6 +1559,7 @@ export default function App() {
           onForgetLocalXtreamCreds={handleForgetLocalXtreamCreds}
           onConnectXtreamOnly={handleConnectXtreamOnly}
         />
+        {settingsModalNode}
       </>
     );
   }
@@ -1345,9 +1576,12 @@ export default function App() {
 
       <header className="h-[52px] shrink-0 sticky top-0 z-30 border-b border-[#22252A] bg-[#0B0D10] text-[#F3F2EE]">
         <div className="h-full w-full px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
-          <span className="font-display text-lg sm:text-xl font-bold uppercase tracking-wider text-[#F3F2EE] whitespace-nowrap shrink-0 flex items-baseline gap-1">
-            <span>Xalam</span>
-            <span className="text-[#D9381E]">Pro</span>
+          <span className="font-display text-lg sm:text-xl font-bold uppercase tracking-wider text-[#F3F2EE] whitespace-nowrap shrink-0 inline-flex items-center gap-2">
+            <XalamBrandMark className="w-5 h-5 shrink-0" />
+            <span className="inline-flex items-baseline gap-1">
+              <span>Xalam</span>
+              <span className="text-[#FF5A36]">Pro</span>
+            </span>
           </span>
 
           <nav aria-label="Navigation TV" className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto thin-scrollbar">
@@ -1405,6 +1639,20 @@ export default function App() {
             >
               <Plus className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Sources</span>
+            </button>
+
+            <button
+              type="button"
+              data-tv-zone="nav"
+              data-tv-index={tvNavItems.length + 2}
+              data-testid="open-settings-btn"
+              onClick={() => setSettingsModalOpen(true)}
+              aria-label="Ouvrir les paramètres Xalam Pro"
+              title="Paramètres du lecteur"
+              className="px-2.5 sm:px-3 h-9 border border-[#2A2D34] bg-[#15181E] text-[#E5E7EB] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Paramètres</span>
             </button>
           </div>
         </div>
@@ -1503,10 +1751,22 @@ export default function App() {
               activeXtreamSource && refreshingSourceId === activeXtreamSource.id
             )}
             replayProgressSeconds={activeReplay ? replayResume[activeReplay.id] || 0 : 0}
-            onSelectBrowseMode={setBrowseMode}
-            onSelectCountry={setSelectedCountry}
-            onSelectCategory={handleSelectCategory}
-            onSelectGroup={setSelectedGroup}
+            onSelectBrowseMode={(mode) => {
+              setLiveSearchQuery('');
+              setBrowseMode(mode);
+            }}
+            onSelectCountry={(country) => {
+              setLiveSearchQuery('');
+              setSelectedCountry(country);
+            }}
+            onSelectCategory={(cat) => {
+              setLiveSearchQuery('');
+              handleSelectCategory(cat);
+            }}
+            onSelectGroup={(group) => {
+              setLiveSearchQuery('');
+              setSelectedGroup(group);
+            }}
             onSelectChannel={handleSelectChannel}
             onToggleFavorite={handleToggleFavorite}
             onPrevChannel={() => zapChannel(-1)}
@@ -1521,6 +1781,15 @@ export default function App() {
             }
             onOpenWelcome={() => setShowWelcomeScreen(true)}
             onEnterAppCatalog={() => handleEnterAppCatalog(false)}
+            searchQuery={liveSearchQuery}
+            onSearchQueryChange={setLiveSearchQuery}
+            watermarkConfig={watermarkConfig}
+            proSettings={proSettings}
+            recentChannels={recentChannels}
+            recallChannel={recallChannel}
+            onRecallChannel={handleRecallChannel}
+            hiddenCountryCount={proSettings.hiddenCountries.length}
+            onOpenSettings={() => setSettingsModalOpen(true)}
           />
         </main>
       ) : (
@@ -1534,6 +1803,7 @@ export default function App() {
             ]}
             onOpenInMainPlayer={(ch) => handleSelectChannel(ch)}
             onExitMultiView={() => setSection('live')}
+            watermarkConfig={watermarkConfig}
           />
         )}
 
@@ -1557,6 +1827,14 @@ export default function App() {
             onWatchChannel={handleSelectChannel}
             onPlayProgramReplay={handlePlayProgramReplay}
             onToggleProgramAlert={handleToggleProgramAlert}
+            epgOffsetHours={proSettings.epgOffsetHours}
+            onChangeEpgOffset={(hours) =>
+              setProSettings((prev) => ({ ...prev, epgOffsetHours: hours }))
+            }
+            autoSwitchOnReminder={proSettings.autoSwitchOnReminder}
+            onToggleAutoSwitchReminder={(enabled) =>
+              setProSettings((prev) => ({ ...prev, autoSwitchOnReminder: enabled }))
+            }
           />
         )}
 
@@ -1600,6 +1878,8 @@ export default function App() {
             sources={sources}
             onImportChannels={handleImportChannels}
             onRemoveSource={handleRemoveSource}
+            watermarkConfig={watermarkConfig}
+            onChangeWatermarkConfig={setWatermarkConfig}
           />
         )}
       </main>
@@ -1610,7 +1890,7 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-label="Ajouter une source M3U ou Xtream Codes"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80"
           onClick={(e) => {
             if (e.target === e.currentTarget) setSourcesModalOpen(false);
           }}
@@ -1619,6 +1899,8 @@ export default function App() {
             sources={sources}
             onImportChannels={handleImportChannels}
             onRemoveSource={handleRemoveSource}
+            watermarkConfig={watermarkConfig}
+            onChangeWatermarkConfig={setWatermarkConfig}
             onClose={() => setSourcesModalOpen(false)}
             isModal
           />
@@ -1648,6 +1930,8 @@ export default function App() {
           }}
         />
       )}
+
+      {settingsModalNode}
 
       {accountModalOpen && (
         <AccountModal

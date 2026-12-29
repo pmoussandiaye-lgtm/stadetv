@@ -8,12 +8,16 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Settings,
   Sun,
   Trash2,
 } from 'lucide-react';
 import type { AutoLaunchMode, PlaylistSource, SportsChannel, ThemeMode } from '../types/iptv';
-import { formatXtreamExpiration } from '../utils/iptvFeatures';
+import { formatXtreamExpiration, parseXtreamUrlCredentials } from '../utils/iptvFeatures';
 import { connectXtreamAccount, type XtreamVodImportPayload } from '../utils/xtreamImport';
+import type { PromoShowcaseConfig } from '../utils/promoApps';
+import { XalamBrandMark } from './XalamWatermark';
+import { PromoShowcaseSection } from './PromoShowcaseSection';
 
 interface WelcomeScreenProps {
   builtinChannelCount: number;
@@ -24,6 +28,9 @@ interface WelcomeScreenProps {
   refreshingSourceId: string | null;
   autoLaunchMode: AutoLaunchMode;
   themeMode: ThemeMode;
+  promoShowcase: PromoShowcaseConfig;
+  onOpenPromoSettings: () => void;
+  onOpenSettings: () => void;
   onCycleTheme: () => void;
   onEnterAppCatalog: (rememberChoice: boolean) => void;
   onEnterSavedXtreamOnly: (sourceId: string, rememberChoice: boolean) => void;
@@ -47,6 +54,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   refreshingSourceId,
   autoLaunchMode,
   themeMode,
+  promoShowcase,
+  onOpenPromoSettings,
+  onOpenSettings,
   onCycleTheme,
   onEnterAppCatalog,
   onEnterSavedXtreamOnly,
@@ -108,12 +118,23 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     <div className="min-h-screen flex flex-col bg-[#F3F2EE] dark:bg-[#08090B] text-[#121316] dark:text-[#F3F2EE]">
       <header className="h-14 border-b border-[#DDDCD5] dark:border-[#22252A] bg-white/95 dark:bg-[#08090B]/95">
         <div className="h-full max-w-5xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-4">
-          <span className="font-display text-2xl font-bold uppercase tracking-wider text-[#121316] dark:text-[#F3F2EE] whitespace-nowrap shrink-0 flex items-baseline gap-1">
-            <span>Xalam</span>
-            <span className="text-[#D9381E]">Pro</span>
+          <span className="font-display text-2xl font-bold uppercase tracking-wider text-[#121316] dark:text-[#F3F2EE] whitespace-nowrap shrink-0 inline-flex items-center gap-2.5">
+            <XalamBrandMark className="w-6 h-6 shrink-0" />
+            <span className="inline-flex items-baseline gap-1">
+              <span>Xalam</span>
+              <span className="text-[#FF5A36]">Pro</span>
+            </span>
           </span>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="px-3 h-9 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] text-xs font-medium text-[#121316] dark:text-[#E5E7EB] hover:border-[#D9381E] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>Paramètres</span>
+            </button>
             <button
               type="button"
               onClick={onCycleTheme}
@@ -341,13 +362,24 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                         htmlFor="welcome-xt-server"
                         className="block text-xs font-medium text-[#5C5F66] dark:text-[#B0B3BA] mb-1"
                       >
-                        URL du serveur (avec port)
+                        URL du serveur (ou collez un lien M3U Xtream complet)
                       </label>
                       <input
                         id="welcome-xt-server"
                         type="text"
                         value={xtreamServer}
-                        onChange={(e) => setXtreamServer(e.target.value)}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const parsed = parseXtreamUrlCredentials(raw);
+                          if (parsed) {
+                            setXtreamServer(parsed.serverUrl);
+                            setXtreamUser(parsed.username);
+                            setXtreamPass(parsed.password);
+                            setErrorMsg('');
+                          } else {
+                            setXtreamServer(raw);
+                          }
+                        }}
                         placeholder="http://serveur.exemple:8080"
                         className="w-full h-11 px-3 text-sm border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#0B0C0E] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
                       />
@@ -436,6 +468,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             </div>
           </section>
         </div>
+
+        {/* House Ads / Nos Applications Showcase (Semetrique, Olio, Ovalko) */}
+        <PromoShowcaseSection
+          config={promoShowcase}
+          onOpenPromoEditor={onOpenPromoSettings}
+        />
 
         <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#DDDCD5] dark:border-[#1E2128]">
           <label className="inline-flex items-center gap-2.5 text-xs font-medium text-[#121316] dark:text-[#E5E7EB] cursor-pointer select-none">

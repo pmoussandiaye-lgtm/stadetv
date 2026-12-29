@@ -100,6 +100,127 @@ export function buildXtreamSeriesEpisodeUrl(
   return `${normalizedBase}/series/${encodeURIComponent(creds.username)}/${encodeURIComponent(creds.password)}/${encodeURIComponent(String(episodeId))}.${encodeURIComponent(ext)}`;
 }
 
+const PROVIDER_PREFIX_RE =
+  /^(?:[|[\(]?\s*(?:fr|france|sn|senegal|be|belgium|belgique|ch|swiss|suisse|ca|canada|qc|uk|gb|us|usa|ar|arab|ma|maroc|dz|algerie|tn|tunisie|es|spain|it|italy|de|germany|pt|portugal|tr|turkey|af|afrique|africa|eu|europe|int|world|vip|prime|gold|uhd|4k|fhd|hevc|hd|sd)\s*[|:\-–—\]\)]+\s*)/i;
+
+const QUALITY_RANK: Record<string, number> = {
+  '4K': 40,
+  '1080p': 30,
+  '720p': 20,
+  HD: 15,
+};
+
+function stripDiacritics(input: string): string {
+  return input.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+export function normalizeStreamUrlForDedupe(url: string): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${cleanPath}${parsed.search}`;
+  } catch {
+    return trimmed.toLowerCase().replace(/\/+$/, '');
+  }
+}
+
+export function buildChannelDedupeKey(name: string, country?: string): string {
+  let clean = stripDiacritics((name || '').trim()).toLowerCase();
+
+  // Strip stacked Xtream/M3U provider prefixes (e.g. "|FR| VIP - TF1 FHD")
+  for (let i = 0; i < 3; i += 1) {
+    const next = clean.replace(PROVIDER_PREFIX_RE, '');
+    if (next === clean) break;
+    clean = next;
+  }
+
+  // Normalize well-known French/broadcast naming variants
+  clean = clean
+    .replace(/\bcanal\s*plus\b/g, 'canal+')
+    .replace(/\bbfm\s*tv\b/g, 'bfm tv')
+    .replace(/\bl['’`\s]*equipe\b/g, 'lequipe')
+    .replace(/\btf\s*1\b/g, 'tf1');
+
+  // Remove bracketed / parenthetical metadata tags without touching channel numbers
+  clean = clean
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(
+      /\(\s*(?:4k|uhd|fhd|full\s*hd|hd|sd|lq|hq|hevc|h\.?265|h\.?264|1080p|720p|576p|480p|fr|vf|vostfr|french|francais|backup|bkp|alt|secours|live|direct|geo-?blocked|not\s*24\/7|pluto\s*tv|rakuten\s*tv)[^)]*\)/gi,
+      ' '
+    );
+
+  // Remove standalone quality, codec, and mirror/backup tokens (preserving channel numbers like France 2, beIN 1)
+  clean = clean
+    .replace(/\b(?:backup|bkp|secours|mirror|server|srv|alt|flux)\s*#?\d*\b/gi, ' ')
+    .replace(
+      /\b(?:4k|uhd|fhd|full\s*hd|hd|sd|lq|hq|hevc|h\.?265|h\.?264|1080p|720p|576p|480p|50fps|60fps|raw|vip|officiel|official|pluto\s*tv|rakuten\s*tv)\b/gi,
+      ' '
+    );
+
+  const normalizedCountry = stripDiacritics(normalizeCountryLabel(country)).toLowerCase();
+
+  // Strip redundant trailing country/language suffixes (never stripping the start like "France 2")
+  if (normalizedCountry === 'france') {
+    clean = clean.replace(/\s+\b(?:francais|french|fr|france)\b$/i, '');
+  } else {
+    clean = clean.replace(/\s+\b(?:live|direct)\b$/i, '');
+  }
+
+  // Keep letters, digits, and '+' (so Canal+ != Canal and France 2 != France 3)
+  clean = clean
+    .replace(/[^a-z0-9+]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!clean) return '';
+  return `${clean}::${normalizedCountry}`;
+}
+
+function scoreChannelCandidate(ch: SportsChannel): number {
+  let score = QUALITY_RANK[ch.quality] ?? 10;
+  const lowerName = ch.name.toLowerCase();
+  if (!/\b(backup|bkp|secours|low|sd|lq)\b/.test(lowerName)) score += 100;
+  if (ch.sourceId === 'builtin' && ch.status !== 'offline') score += 50;
+  if (ch.status === 'verified') score += 15;
+  if (ch.tvgId) score += 5;
+  if (ch.logoUrl) score += 3;
+  return score;
+}
+
+export function deduplicateChannels(channels: SportsChannel[]): SportsChannel[] {
+  const result: SportsChannel[] = [];
+  const urlToIndex = new Map<string, number>();
+  const keyToIndex = new Map<string, number>();
+
+  for (const ch of channels) {
+    const normUrl = normalizeStreamUrlForDedupe(ch.streamUrl);
+    const dedupeKey = buildChannelDedupeKey(ch.name, ch.country);
+
+    const existingUrlIdx = normUrl ? urlToIndex.get(normUrl) : undefined;
+    const existingKeyIdx = dedupeKey ? keyToIndex.get(dedupeKey) : undefined;
+    const matchIdx = existingUrlIdx !== undefined ? existingUrlIdx : existingKeyIdx;
+
+    if (matchIdx === undefined) {
+      const nextIdx = result.length;
+      result.push(ch);
+      if (normUrl) urlToIndex.set(normUrl, nextIdx);
+      if (dedupeKey) keyToIndex.set(dedupeKey, nextIdx);
+      continue;
+    }
+
+    const incumbent = result[matchIdx];
+    if (scoreChannelCandidate(ch) > scoreChannelCandidate(incumbent)) {
+      result[matchIdx] = ch;
+      if (normUrl) urlToIndex.set(normUrl, matchIdx);
+      if (dedupeKey) keyToIndex.set(dedupeKey, matchIdx);
+    }
+  }
+
+  return result;
+}
+
 export function selectCatalogChannels(
   builtinChannels: SportsChannel[],
   customChannels: SportsChannel[],
@@ -117,10 +238,10 @@ export function selectCatalogChannels(
       }
       return xtreamSourceIds.has(ch.sourceId);
     });
-    return filtered.map((ch, idx) => ({ ...ch, number: idx + 1 }));
+    return deduplicateChannels(filtered).map((ch, idx) => ({ ...ch, number: idx + 1 }));
   }
 
-  return [...customChannels, ...builtinChannels].map((ch, idx) => ({
+  return deduplicateChannels([...customChannels, ...builtinChannels]).map((ch, idx) => ({
     ...ch,
     number: idx + 1,
   }));
@@ -258,6 +379,13 @@ export function sortChannelsByCountry<
   });
 }
 
+function stripSearchAccents(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
 export function filterChannelsForTv(
   channels: SportsChannel[],
   options: {
@@ -266,8 +394,32 @@ export function filterChannelsForTv(
     selectedCategory: string;
     selectedGroup: string;
     hasProviderGroups: boolean;
+    searchQuery?: string;
   }
 ): SportsChannel[] {
+  const tokens = stripSearchAccents(options.searchQuery || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (tokens.length > 0) {
+    const matched = channels.filter((ch) => {
+      const haystack = stripSearchAccents(
+        [
+          ch.name,
+          ch.country,
+          ch.countryCode,
+          ch.category,
+          ch.groupTitle || '',
+          ch.sport || '',
+          ch.number !== undefined ? String(ch.number) : '',
+        ].join(' ')
+      );
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+    return sortChannelsByCountry(matched);
+  }
+
   const filtered = channels.filter((ch) => {
     if (options.browseMode === 'country') {
       if (options.selectedCountry === 'Tous') return true;
@@ -282,6 +434,34 @@ export function filterChannelsForTv(
   });
 
   return sortChannelsByCountry(filtered);
+}
+
+export interface ParsedXtreamCredentials {
+  serverUrl: string;
+  username: string;
+  password: string;
+}
+
+/**
+ * Extracts Xtream Codes host, username, and password from a full provider link
+ * such as http://host:8080/get.php?username=USER&password=PASS&type=m3u_plus
+ */
+export function parseXtreamUrlCredentials(rawInput: string): ParsedXtreamCredentials | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const username = parsed.searchParams.get('username')?.trim() || '';
+    const password = parsed.searchParams.get('password')?.trim() || '';
+    if (!username || !password) return null;
+    return {
+      serverUrl: `${parsed.protocol}//${parsed.host}`,
+      username,
+      password,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function resolveInitialWelcomeVisible(

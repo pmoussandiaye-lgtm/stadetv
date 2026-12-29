@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, BellRing, Play, RotateCcw } from 'lucide-react';
+import { Bell, BellRing, Clock, Play, RotateCcw } from 'lucide-react';
 import type { EpgProgram, MatchAlert, SportsChannel, TvCategory } from '../types/iptv';
 import { computeProgramMetrics, formatHourMinute } from '../utils/epgEngine';
+import { clampEpgOffsetHours, formatEpgOffsetLabel } from '../utils/proSettings';
 
 interface EpgGuideViewProps {
   channels: SportsChannel[];
@@ -11,6 +12,10 @@ interface EpgGuideViewProps {
   onWatchChannel: (channel: SportsChannel) => void;
   onPlayProgramReplay: (program: EpgProgram, channel: SportsChannel) => void;
   onToggleProgramAlert: (program: EpgProgram, channel: SportsChannel) => void;
+  epgOffsetHours?: number;
+  onChangeEpgOffset?: (hours: number) => void;
+  autoSwitchOnReminder?: boolean;
+  onToggleAutoSwitchReminder?: (enabled: boolean) => void;
 }
 
 const EPG_CATEGORIES: TvCategory[] = [
@@ -33,6 +38,10 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
   onWatchChannel,
   onPlayProgramReplay,
   onToggleProgramAlert,
+  epgOffsetHours = 0,
+  onChangeEpgOffset,
+  autoSwitchOnReminder = true,
+  onToggleAutoSwitchReminder,
 }) => {
   const [categoryFilter, setCategoryFilter] = useState<TvCategory>('Tous');
   const [selectedProgramId, setSelectedProgramId] = useState<string | null>(null);
@@ -108,9 +117,55 @@ export const EpgGuideView: React.FC<EpgGuideViewProps> = ({
               Programmes réels fournis par votre abonnement Xtream Codes : regardez le direct ou activez un rappel.
             </p>
           </div>
-          <span className="text-xs font-mono-num text-[#5C5F66] dark:text-[#8E929B] shrink-0">
-            Heure actuelle : {now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
-          </span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onChangeEpgOffset && (
+              <div className="inline-flex items-center border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#15181F] text-xs">
+                <span className="px-2 py-1.5 text-[#5C5F66] dark:text-[#9699A0] inline-flex items-center gap-1 border-r border-[#DDDCD5] dark:border-[#2A2D34]">
+                  <Clock className="w-3 h-3 text-[#FF5A36]" />
+                  <span>EPG</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeEpgOffset(clampEpgOffsetHours(epgOffsetHours - 1))}
+                  aria-label="Décaler le guide TV de -1 heure"
+                  className="px-2 py-1.5 font-mono-num hover:bg-[#ECEAE3] dark:hover:bg-[#222630] text-[#121316] dark:text-white"
+                >
+                  -1h
+                </button>
+                <span className="px-2 py-1.5 font-mono-num font-semibold text-[#121316] dark:text-[#F3F2EE]">
+                  {formatEpgOffsetLabel(epgOffsetHours)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeEpgOffset(clampEpgOffsetHours(epgOffsetHours + 1))}
+                  aria-label="Décaler le guide TV de +1 heure"
+                  className="px-2 py-1.5 font-mono-num hover:bg-[#ECEAE3] dark:hover:bg-[#222630] text-[#121316] dark:text-white"
+                >
+                  +1h
+                </button>
+              </div>
+            )}
+
+            {onToggleAutoSwitchReminder && (
+              <button
+                type="button"
+                aria-pressed={autoSwitchOnReminder}
+                onClick={() => onToggleAutoSwitchReminder(!autoSwitchOnReminder)}
+                className={`px-2.5 py-1.5 border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  autoSwitchOnReminder
+                    ? 'border-[#D9381E] bg-[#D9381E]/15 text-[#121316] dark:text-white'
+                    : 'border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#15181F] text-[#5C5F66] dark:text-[#9699A0]'
+                }`}
+              >
+                <BellRing className="w-3.5 h-3.5 text-[#FF5A36]" />
+                <span>Bascule auto ({alerts.length})</span>
+              </button>
+            )}
+
+            <span className="text-xs font-mono-num text-[#5C5F66] dark:text-[#8E929B] shrink-0">
+              {now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+            </span>
+          </div>
         </div>
 
         <div
