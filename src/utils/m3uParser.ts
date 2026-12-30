@@ -466,11 +466,25 @@ export interface XtreamCredentials {
 }
 
 export function normalizeXtreamBaseUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  let trimmed = rawUrl.trim();
+  if (!trimmed) return '';
   if (!/^https?:\/\//i.test(trimmed)) {
-    return `http://${trimmed}`;
+    trimmed = `http://${trimmed}`;
   }
-  return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    let cleanPath = parsed.pathname.replace(/\/+$/, '');
+    cleanPath = cleanPath.replace(
+      /\/(player_api\.php|get\.php|panel_api\.php|xmltv\.php|portal\.php|c)$/i,
+      ''
+    );
+    return `${parsed.protocol}//${parsed.host}${cleanPath}`;
+  } catch {
+    return trimmed
+      .split(/[?#]/)[0]
+      .replace(/\/(player_api\.php|get\.php|panel_api\.php|xmltv\.php|portal\.php|c)\/?$/i, '')
+      .replace(/\/+$/, '');
+  }
 }
 
 export function buildXtreamLiveStreamUrl(

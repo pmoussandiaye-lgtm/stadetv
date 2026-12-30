@@ -1,4 +1,5 @@
 import type { BufferPreset, DvrStorageTarget, PreferredAudioLang } from './proSettings';
+import { getPreferredXtreamUserAgent, type XtreamUserAgentPreset } from './xtreamClient';
 import {
   getBuildTimeAppVersion,
   isRemoteVersionNewer,
@@ -55,6 +56,15 @@ interface XalamAndroidNativeInterface {
     preferredAudioLang: string,
     hardwareDecode: boolean
   ) => boolean;
+  openExoPlayerWithUa?: (
+    url: string,
+    title: string,
+    bufferPreset: string,
+    preferredAudioLang: string,
+    hardwareDecode: boolean,
+    userAgent: string
+  ) => boolean;
+  xtreamHttpGet?: (url: string, userAgent: string) => string;
   openExternalPlayer?: (url: string, title: string) => boolean;
   startDvrRecording?: (
     url: string,
@@ -359,28 +369,66 @@ export async function checkForGithubAppUpdate(
   };
 }
 
+export function nativeXtreamHttpGet(
+  url: string,
+  userAgent: string
+): { status: number; body: string; finalUrl?: string; error?: string } | null {
+  const bridge = getBridge();
+  if (!bridge?.xtreamHttpGet) return null;
+  try {
+    const raw = bridge.xtreamHttpGet(url, userAgent);
+    const parsed = JSON.parse(raw) as {
+      status?: number;
+      body?: string;
+      finalUrl?: string;
+      error?: string;
+    };
+    return {
+      status: typeof parsed.status === 'number' ? parsed.status : 0,
+      body: typeof parsed.body === 'string' ? parsed.body : '',
+      finalUrl: parsed.finalUrl,
+      error: parsed.error,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function launchNativeExoPlayer(params: {
   url: string;
   title: string;
   bufferPreset: BufferPreset;
   preferredAudioLang: PreferredAudioLang;
   hardwareDecode: boolean;
+  userAgentPreset?: XtreamUserAgentPreset;
 }): { ok: boolean; message?: string } {
   const bridge = getBridge();
-  if (!bridge?.openExoPlayer) {
+  if (!bridge?.openExoPlayer && !bridge?.openExoPlayerWithUa) {
     return {
       ok: false,
       message: 'Le lecteur matériel Media3/ExoPlayer est actif uniquement dans l’APK Fire TV / Android.',
     };
   }
   try {
-    const launched = bridge.openExoPlayer(
-      params.url,
-      params.title,
-      params.bufferPreset,
-      params.preferredAudioLang,
-      params.hardwareDecode
-    );
+    const ua = getPreferredXtreamUserAgent(params.url, params.userAgentPreset || 'auto');
+    const launched = bridge.openExoPlayerWithUa
+      ? bridge.openExoPlayerWithUa(
+          params.url,
+          params.title,
+          params.bufferPreset,
+          params.preferredAudioLang,
+          params.hardwareDecode,
+          ua
+        )
+      : Boolean(
+          bridge.openExoPlayer?.(
+            params.url,
+            params.title,
+            params.bufferPreset,
+            params.preferredAudioLang,
+            params.hardwareDecode
+          )
+        );
     return launched
       ? { ok: true }
       : { ok: false, message: 'Impossible de lancer le lecteur matériel ExoPlayer pour ce flux.' };

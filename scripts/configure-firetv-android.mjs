@@ -298,9 +298,12 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
 import java.io.File;
 
@@ -311,6 +314,7 @@ public class XalamNativePlayerActivity extends AppCompatActivity {
     public static final String EXTRA_BUFFER = "xalam_buffer";
     public static final String EXTRA_AUDIO_LANG = "xalam_audio_lang";
     public static final String EXTRA_HW_DECODE = "xalam_hw_decode";
+    public static final String EXTRA_USER_AGENT = "xalam_user_agent";
 
     private ExoPlayer player;
     private PlayerView playerView;
@@ -326,6 +330,10 @@ public class XalamNativePlayerActivity extends AppCompatActivity {
         String bufferPreset = getIntent().getStringExtra(EXTRA_BUFFER);
         String audioLang = getIntent().getStringExtra(EXTRA_AUDIO_LANG);
         boolean hwDecode = getIntent().getBooleanExtra(EXTRA_HW_DECODE, true);
+        String userAgent = getIntent().getStringExtra(EXTRA_USER_AGENT);
+        if (userAgent == null || userAgent.trim().isEmpty()) {
+            userAgent = "IPTVSmartersPro";
+        }
 
         if (url == null || url.trim().isEmpty()) {
             finish();
@@ -386,7 +394,15 @@ public class XalamNativePlayerActivity extends AppCompatActivity {
                     : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
             );
 
+        DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+            .setUserAgent(userAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(25000);
+        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(this, httpFactory);
+
         player = new ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
             .build();
 
@@ -780,7 +796,7 @@ public class XalamDvrService extends Service {
         conn.setConnectTimeout(12000);
         conn.setReadTimeout(15000);
         conn.setInstanceFollowRedirects(true);
-        conn.setRequestProperty("User-Agent", "XalamPro/2.0 (AndroidTV; ExoPlayer)");
+        conn.setRequestProperty("User-Agent", "IPTVSmartersPro");
         return conn;
     }
 
@@ -1133,7 +1149,12 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.webkit.JavascriptInterface;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -1200,12 +1221,97 @@ public class XalamNativeBridge {
     }
 
     @JavascriptInterface
+    public String xtreamHttpGet(String targetUrl, String userAgent) {
+        JSONObject out = new JSONObject();
+        try {
+            if (targetUrl == null || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
+                out.put("status", 0);
+                out.put("body", "");
+                out.put("error", "URL HTTP/HTTPS invalide");
+                return out.toString();
+            }
+            String ua = (userAgent != null && !userAgent.trim().isEmpty())
+                ? userAgent.trim()
+                : "IPTVSmartersPro";
+            String currentUrl = targetUrl.trim();
+            HttpURLConnection conn = null;
+            int status = 0;
+
+            for (int hop = 0; hop < 6; hop++) {
+                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(12000);
+                conn.setReadTimeout(45000);
+                conn.setRequestProperty("User-Agent", ua);
+                conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+                conn.setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8");
+                conn.setRequestProperty("Connection", "close");
+                status = conn.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (loc == null || loc.trim().isEmpty()) break;
+                    currentUrl = new URL(new URL(currentUrl), loc.trim()).toString();
+                    continue;
+                }
+                break;
+            }
+
+            String body = "";
+            if (conn != null) {
+                try (InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
+                    if (is != null) {
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[16384];
+                        int total = 0;
+                        int maxBytes = 16 * 1024 * 1024;
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            total += n;
+                            if (total > maxBytes) break;
+                            baos.write(buf, 0, n);
+                        }
+                        body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+            }
+
+            out.put("status", status);
+            out.put("body", body);
+            out.put("finalUrl", currentUrl);
+            return out.toString();
+        } catch (Exception e) {
+            try {
+                out.put("status", 0);
+                out.put("body", "");
+                out.put("error", e.getMessage() != null ? e.getMessage() : "Erreur réseau");
+            } catch (Exception ignored) {}
+            return out.toString();
+        }
+    }
+
+    @JavascriptInterface
     public boolean openExoPlayer(
         String url,
         String title,
         String bufferPreset,
         String preferredAudioLang,
         boolean hardwareDecode
+    ) {
+        return openExoPlayerWithUa(url, title, bufferPreset, preferredAudioLang, hardwareDecode, "IPTVSmartersPro");
+    }
+
+    @JavascriptInterface
+    public boolean openExoPlayerWithUa(
+        String url,
+        String title,
+        String bufferPreset,
+        String preferredAudioLang,
+        boolean hardwareDecode,
+        String userAgent
     ) {
         try {
             Intent intent = new Intent(context, XalamNativePlayerActivity.class);
@@ -1214,6 +1320,7 @@ public class XalamNativeBridge {
             intent.putExtra(XalamNativePlayerActivity.EXTRA_BUFFER, bufferPreset);
             intent.putExtra(XalamNativePlayerActivity.EXTRA_AUDIO_LANG, preferredAudioLang);
             intent.putExtra(XalamNativePlayerActivity.EXTRA_HW_DECODE, hardwareDecode);
+            intent.putExtra(XalamNativePlayerActivity.EXTRA_USER_AGENT, userAgent);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(intent);
             return true;

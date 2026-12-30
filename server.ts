@@ -19,6 +19,12 @@ import {
 } from './src/utils/appUpdater.ts';
 import { registerWatchRooms } from './src/server/watchRooms.ts';
 import type { LiveMatchScore, SportCategory } from './src/types/iptv.ts';
+import { normalizeXtreamBaseUrl } from './src/utils/m3uParser.ts';
+import {
+  buildXtreamHeaders,
+  executeWithXtreamAnti403,
+  type XtreamUserAgentPreset,
+} from './src/utils/xtreamClient.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -380,21 +386,39 @@ async function startServer() {
     }
   });
 
-  // 2. Fetch external M3U playlist via SSRF-guarded server proxy
+  const parseUaPreset = (value: unknown): XtreamUserAgentPreset =>
+    value === 'smarters' || value === 'tivimate' || value === 'vlc' || value === 'chrome' || value === 'auto'
+      ? value
+      : 'auto';
+
+  // 2. Fetch external M3U playlist via SSRF-guarded server proxy with anti-403 IPTV User-Agent rotation
   app.get('/api/m3u', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const uaPreset = parseUaPreset(req.query.uaPreset);
     try {
       const safeUrl = await assertPublicDestination(rawUrl);
-      const upstream = await fetch(safeUrl, {
-        signal: AbortSignal.timeout(10000),
-        headers: { 'User-Agent': 'StadeTVPro/1.0' },
-        redirect: 'follow',
-      });
-      if (!upstream.ok) {
-        return res.status(502).json({ error: `Le serveur distant a répondu HTTP ${upstream.status}.` });
+      const { response } = await executeWithXtreamAnti403(
+        safeUrl,
+        async (targetUrl, headers) => {
+          const validatedTarget = await assertPublicDestination(targetUrl);
+          const upstream = await fetch(validatedTarget, {
+            signal: AbortSignal.timeout(10000),
+            headers,
+            redirect: 'follow',
+          });
+          if (!upstream.ok) {
+            upstream.body?.cancel().catch(() => {});
+            return { status: upstream.status, data: null };
+          }
+          const text = await readTextWithLimit(upstream, MAX_M3U_BYTES);
+          return { status: upstream.status, data: text };
+        },
+        uaPreset
+      );
+      if (response.status < 200 || response.status >= 300 || typeof response.data !== 'string') {
+        return res.status(502).json({ error: `Le serveur distant a répondu HTTP ${response.status}.` });
       }
-      const text = await readTextWithLimit(upstream, MAX_M3U_BYTES);
-      res.json({ content: text, length: text.length });
+      res.json({ content: response.data, length: response.data.length });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Impossible de charger la playlist M3U.',
@@ -509,27 +533,45 @@ async function startServer() {
     const serverUrl = typeof req.body?.serverUrl === 'string' ? req.body.serverUrl.trim() : '';
     const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const uaPreset = parseUaPreset(req.body?.userAgentPreset);
 
     if (!serverUrl || !username || !password) {
       return res.status(400).json({ error: 'Veuillez renseigner l’URL serveur, l’identifiant et le mot de passe Xtream.' });
     }
 
-    const base = /^https?:\/\//i.test(serverUrl)
-      ? serverUrl.replace(/\/+$/, '')
-      : `http://${serverUrl.replace(/\/+$/, '')}`;
+    const base = normalizeXtreamBaseUrl(serverUrl);
 
     try {
       const safeBase = await assertPublicDestination(base);
       const authUrl = `${safeBase}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
-      const authRes = await fetch(authUrl, {
-        signal: AbortSignal.timeout(9000),
-        headers: { 'User-Agent': 'StadeTVPro/1.0' },
-      });
-      if (!authRes.ok) {
+
+      const { response: authRes, usedUserAgent, usedUrl } = await executeWithXtreamAnti403(
+        authUrl,
+        async (targetUrl, headers) => {
+          const validatedTarget = await assertPublicDestination(targetUrl);
+          const upstream = await fetch(validatedTarget, {
+            signal: AbortSignal.timeout(10000),
+            headers,
+            redirect: 'follow',
+          });
+          if (!upstream.ok) {
+            upstream.body?.cancel().catch(() => {});
+            return { status: upstream.status, data: null };
+          }
+          const json = await upstream.json().catch(() => null);
+          return { status: upstream.status, data: json };
+        },
+        uaPreset
+      );
+
+      if (authRes.status === 401) {
+        return res.status(401).json({ error: 'Identifiants Xtream Codes refusés par le serveur (HTTP 401).' });
+      }
+      if (authRes.status < 200 || authRes.status >= 300) {
         return res.status(502).json({ error: `Échec de connexion au serveur Xtream (HTTP ${authRes.status}).` });
       }
 
-      const authData = (await authRes.json()) as {
+      const authData = authRes.data as {
         user_info?: {
           auth?: number | string;
           status?: string;
@@ -542,13 +584,23 @@ async function startServer() {
         return res.status(401).json({ error: 'Identifiants Xtream Codes refusés par le serveur.' });
       }
 
+      const workingAuthUrl = usedUrl || authUrl;
+      const workingHeaders = buildXtreamHeaders(usedUserAgent);
+
+      const fetchAction = (action: string) =>
+        fetch(`${workingAuthUrl}&action=${action}`, {
+          signal: AbortSignal.timeout(12000),
+          headers: workingHeaders,
+          redirect: 'follow',
+        }).catch(() => null);
+
       const [catsRes, streamsRes, vodCatsRes, vodStreamsRes, seriesCatsRes, seriesRes] = await Promise.all([
-        fetch(`${authUrl}&action=get_live_categories`, { signal: AbortSignal.timeout(9000) }).catch(() => null),
-        fetch(`${authUrl}&action=get_live_streams`, { signal: AbortSignal.timeout(9000) }).catch(() => null),
-        fetch(`${authUrl}&action=get_vod_categories`, { signal: AbortSignal.timeout(9000) }).catch(() => null),
-        fetch(`${authUrl}&action=get_vod_streams`, { signal: AbortSignal.timeout(9000) }).catch(() => null),
-        fetch(`${authUrl}&action=get_series_categories`, { signal: AbortSignal.timeout(9000) }).catch(() => null),
-        fetch(`${authUrl}&action=get_series`, { signal: AbortSignal.timeout(9000) }).catch(() => null),
+        fetchAction('get_live_categories'),
+        fetchAction('get_live_streams'),
+        fetchAction('get_vod_categories'),
+        fetchAction('get_vod_streams'),
+        fetchAction('get_series_categories'),
+        fetchAction('get_series'),
       ]);
 
       const categories =
@@ -663,26 +715,38 @@ async function startServer() {
     const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const seriesId = Number(req.body?.seriesId);
+    const uaPreset = parseUaPreset(req.body?.userAgentPreset);
 
     if (!serverUrl || !username || !password || !Number.isFinite(seriesId)) {
       return res.status(400).json({ error: 'Paramètres Xtream Série incomplets.' });
     }
 
-    const base = /^https?:\/\//i.test(serverUrl)
-      ? serverUrl.replace(/\/+$/, '')
-      : `http://${serverUrl.replace(/\/+$/, '')}`;
+    const base = normalizeXtreamBaseUrl(serverUrl);
 
     try {
       const safeBase = await assertPublicDestination(base);
       const url = `${safeBase}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_series_info&series_id=${encodeURIComponent(String(seriesId))}`;
-      const upstream = await fetch(url, {
-        signal: AbortSignal.timeout(9000),
-        headers: { 'User-Agent': 'StadeTVPro/1.0' },
-      });
-      if (!upstream.ok) {
+      const { response: upstream } = await executeWithXtreamAnti403(
+        url,
+        async (targetUrl, headers) => {
+          const validatedTarget = await assertPublicDestination(targetUrl);
+          const resp = await fetch(validatedTarget, {
+            signal: AbortSignal.timeout(10000),
+            headers,
+            redirect: 'follow',
+          });
+          if (!resp.ok) {
+            resp.body?.cancel().catch(() => {});
+            return { status: resp.status, data: null };
+          }
+          return { status: resp.status, data: await resp.json().catch(() => null) };
+        },
+        uaPreset
+      );
+      if (upstream.status < 200 || upstream.status >= 300) {
         return res.status(502).json({ error: `Serveur Xtream indisponible (HTTP ${upstream.status}).` });
       }
-      const data = (await upstream.json()) as {
+      const data = upstream.data as {
         episodes?: Record<
           string,
           Array<{
@@ -738,13 +802,14 @@ async function startServer() {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const rawIds: unknown[] = Array.isArray(req.body?.streamIds) ? req.body.streamIds : [];
     const streamIds = rawIds.map(String).filter((id) => /^\d{1,12}$/.test(id)).slice(0, 24);
+    const uaPreset = parseUaPreset(req.body?.userAgentPreset);
 
     if (!serverUrl || !username || !password || streamIds.length === 0) {
       return res.status(400).json({ error: 'Paramètres du guide Xtream incomplets.' });
     }
 
     try {
-      const safeBase = await assertPublicDestination(serverUrl.replace(/\/+$/, ''));
+      const safeBase = await assertPublicDestination(normalizeXtreamBaseUrl(serverUrl));
       const decode = (v: unknown) => {
         if (typeof v !== 'string') return '';
         const trimmed = v.trim();
@@ -766,12 +831,25 @@ async function startServer() {
         listings[id] = [];
         try {
           const url = `${safeBase}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_short_epg&stream_id=${id}&limit=12`;
-          const upstream = await fetch(url, {
-            signal: AbortSignal.timeout(8000),
-            headers: { 'User-Agent': 'StadeTVPro/1.0' },
-          });
-          if (!upstream.ok) return;
-          const data = (await upstream.json()) as { epg_listings?: Array<Record<string, unknown>> };
+          const { response: upstream } = await executeWithXtreamAnti403(
+            url,
+            async (targetUrl, headers) => {
+              const validatedTarget = await assertPublicDestination(targetUrl);
+              const resp = await fetch(validatedTarget, {
+                signal: AbortSignal.timeout(8000),
+                headers,
+                redirect: 'follow',
+              });
+              if (!resp.ok) {
+                resp.body?.cancel().catch(() => {});
+                return { status: resp.status, data: null };
+              }
+              return { status: resp.status, data: await resp.json().catch(() => null) };
+            },
+            uaPreset
+          );
+          if (upstream.status < 200 || upstream.status >= 300) return;
+          const data = upstream.data as { epg_listings?: Array<Record<string, unknown>> };
           if (!Array.isArray(data?.epg_listings)) return;
           listings[id] = data.epg_listings.map((e) => ({
             title: decode(e.title),

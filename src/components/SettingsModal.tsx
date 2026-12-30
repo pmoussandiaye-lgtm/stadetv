@@ -78,6 +78,10 @@ import {
   type PromoAppItem,
   type PromoShowcaseConfig,
 } from '../utils/promoApps';
+import {
+  XTREAM_UA_PRESETS,
+  type XtreamUserAgentPreset,
+} from '../utils/xtreamClient';
 import { isSafeLogoDataUrl } from '../utils/channelBranding';
 
 export type SettingsTab = 'player' | 'theme' | 'apk' | 'promos' | 'epg' | 'visibility' | 'backup';
@@ -898,6 +902,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="w-4 h-4 accent-[#D9381E] shrink-0"
                   />
                 </label>
+              </div>
+
+              {/* Xtream Codes Anti-403 User-Agent Profile */}
+              <div className="space-y-2.5 pt-2 border-t border-[#ECEAE3] dark:border-[#1F2228]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="block text-[11px] font-semibold uppercase tracking-wider text-[#5C5F66] dark:text-[#8E929B]">
+                    Profil User-Agent IPTV (anti-erreur HTTP 403)
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#5C5F66] dark:text-[#9699A0]">
+                  En mode Auto, Xalam Pro essaie successivement IPTV Smarters Pro, TiviMate, VLC et Chrome Fire TV si votre fournisseur Xtream renvoie une erreur HTTP 403.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {(
+                    [
+                      {
+                        id: 'auto' as XtreamUserAgentPreset,
+                        label: 'Auto (recommandé)',
+                        hint: 'Rotation Smarters Pro → TiviMate → VLC',
+                      },
+                      {
+                        id: 'smarters' as XtreamUserAgentPreset,
+                        label: XTREAM_UA_PRESETS.smarters.label,
+                        hint: XTREAM_UA_PRESETS.smarters.hint,
+                      },
+                      {
+                        id: 'tivimate' as XtreamUserAgentPreset,
+                        label: XTREAM_UA_PRESETS.tivimate.label,
+                        hint: XTREAM_UA_PRESETS.tivimate.hint,
+                      },
+                      {
+                        id: 'vlc' as XtreamUserAgentPreset,
+                        label: XTREAM_UA_PRESETS.vlc.label,
+                        hint: XTREAM_UA_PRESETS.vlc.hint,
+                      },
+                      {
+                        id: 'chrome' as XtreamUserAgentPreset,
+                        label: XTREAM_UA_PRESETS.chrome.label,
+                        hint: XTREAM_UA_PRESETS.chrome.hint,
+                      },
+                    ]
+                  ).map((opt) => {
+                    const active = settings.xtreamUserAgent === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        data-testid={`xtream-ua-${opt.id}`}
+                        onClick={() => onChangeSettings({ ...settings, xtreamUserAgent: opt.id })}
+                        className={`p-3 border text-left transition-colors ${
+                          active
+                            ? 'border-[#D9381E] bg-[#D9381E]/15'
+                            : 'border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#16191F]'
+                        }`}
+                      >
+                        <span className="block text-xs font-semibold text-[#121316] dark:text-[#F3F2EE]">
+                          {opt.label}
+                        </span>
+                        <span className="block text-[11px] text-[#5C5F66] dark:text-[#9699A0] mt-0.5">
+                          {opt.hint}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* DVR Storage Target */}

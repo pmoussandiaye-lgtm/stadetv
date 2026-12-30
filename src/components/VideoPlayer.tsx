@@ -393,6 +393,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       bufferPreset: proSettings.bufferPreset,
       preferredAudioLang: proSettings.preferredAudioLang,
       hardwareDecode: proSettings.hardwareDecode,
+      userAgentPreset: proSettings.xtreamUserAgent,
     });
     if (!res.ok) {
       setDvrNotice(

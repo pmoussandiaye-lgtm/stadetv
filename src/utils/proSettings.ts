@@ -15,6 +15,7 @@ import {
   normalizePromoShowcase,
   type PromoShowcaseConfig,
 } from './promoApps';
+import type { XtreamUserAgentPreset } from './xtreamClient';
 
 export type BufferPreset = 'fast' | 'balanced' | 'stable';
 export type MaxQualityPreference = 'auto' | '1080' | '720' | '480';
@@ -42,6 +43,7 @@ export interface ProPlayerSettings {
   dvrMaxMinutes: number;
   githubUpdateRepo: string;
   autoCheckUpdates: boolean;
+  xtreamUserAgent: XtreamUserAgentPreset;
 }
 
 export const PRO_SETTINGS_STORAGE_KEY = 'xalam_pro_settings_v1';
@@ -65,6 +67,7 @@ export const DEFAULT_PRO_SETTINGS: ProPlayerSettings = {
   dvrMaxMinutes: 120,
   githubUpdateRepo: '',
   autoCheckUpdates: true,
+  xtreamUserAgent: 'auto',
 };
 
 export const THEME_PRESET_META: Record<
@@ -281,6 +284,14 @@ export function normalizeProSettings(raw: unknown): ProPlayerSettings {
       typeof obj.autoCheckUpdates === 'boolean'
         ? obj.autoCheckUpdates
         : DEFAULT_PRO_SETTINGS.autoCheckUpdates,
+    xtreamUserAgent:
+      obj.xtreamUserAgent === 'auto' ||
+      obj.xtreamUserAgent === 'smarters' ||
+      obj.xtreamUserAgent === 'tivimate' ||
+      obj.xtreamUserAgent === 'vlc' ||
+      obj.xtreamUserAgent === 'chrome'
+        ? obj.xtreamUserAgent
+        : DEFAULT_PRO_SETTINGS.xtreamUserAgent,
   };
 }
 

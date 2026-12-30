@@ -12,10 +12,35 @@ import {
 import { buildXtreamVodStreamUrl, deduplicateChannels } from './iptvFeatures';
 import { sanitizeSafeMediaUrl } from './urlSecurity';
 import { decodeBase64OrPlain } from './tvNavigation';
+import { PRO_SETTINGS_STORAGE_KEY } from './proSettings';
+import {
+  executeWithXtreamAnti403,
+  type XtreamUserAgentPreset,
+} from './xtreamClient';
+import { nativeXtreamHttpGet } from './nativeAndroidBridge';
 
 /** True inside the Fire TV / Android app, where requests can leave from the user's own network. */
 export function isNativeApp(): boolean {
+  if (typeof window !== 'undefined' && Boolean(window.XalamAndroidNative?.xtreamHttpGet)) {
+    return true;
+  }
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('CapacitorHttp');
+}
+
+function readStoredXtreamUaPreset(): XtreamUserAgentPreset {
+  if (typeof localStorage === 'undefined') return 'auto';
+  try {
+    const raw = localStorage.getItem(PRO_SETTINGS_STORAGE_KEY);
+    if (!raw) return 'auto';
+    const parsed = JSON.parse(raw) as { xtreamUserAgent?: unknown };
+    const v = parsed?.xtreamUserAgent;
+    if (v === 'smarters' || v === 'tivimate' || v === 'vlc' || v === 'chrome' || v === 'auto') {
+      return v;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'auto';
 }
 
 type XtreamAction = 'connect' | 'series-info' | 'epg';
@@ -25,27 +50,84 @@ type XtreamRequestBody = {
   password: string;
   seriesId?: number;
   streamIds?: string[];
+  userAgentPreset?: XtreamUserAgentPreset;
 };
 type Row = Record<string, any>;
 
-/** Same answers as the /api/xtream routes, fetched directly from the provider. */
+function parseJsonSafe(raw: unknown): any {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+/** Same answers as the /api/xtream routes, fetched directly from the provider on Fire TV / Android. */
 export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody): Promise<any> {
-  const url = `${normalizeXtreamBaseUrl(body.serverUrl)}/player_api.php`;
+  const baseUrl = normalizeXtreamBaseUrl(body.serverUrl);
+  const endpointUrl = `${baseUrl}/player_api.php`;
+  const uaPreset = body.userAgentPreset || readStoredXtreamUaPreset();
+
   const call = async (params: Record<string, string> = {}): Promise<any> => {
-    const res = await CapacitorHttp.get({
-      url,
-      params: { username: body.username.trim(), password: body.password, ...params },
-      responseType: 'json',
-      connectTimeout: 12000,
-      readTimeout: 45000,
-    });
-    if (res.status === 401 || res.status === 403) {
-      throw new Error(`Votre fournisseur refuse ce code (HTTP ${res.status}). Vérifiez l’identifiant, le mot de passe et l’abonnement.`);
+    const allParams: Record<string, string> = {
+      username: body.username.trim(),
+      password: body.password,
+      ...params,
+    };
+    const qs = new URLSearchParams(allParams).toString();
+    const fullUrl = `${endpointUrl}?${qs}`;
+
+    const { response } = await executeWithXtreamAnti403(
+      fullUrl,
+      async (targetUrl, headers) => {
+        // 1. Prefer our native Android bridge (handles http->https redirects + exact User-Agent without Dalvik)
+        const nativeRes = nativeXtreamHttpGet(targetUrl, headers['User-Agent']);
+        if (nativeRes && nativeRes.status > 0) {
+          return { status: nativeRes.status, data: parseJsonSafe(nativeRes.body) ?? nativeRes.body };
+        }
+
+        // 2. Fall back to CapacitorHttp WITH explicit IPTV User-Agent headers (never bare Dalvik)
+        if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('CapacitorHttp')) {
+          const [cleanTarget] = targetUrl.split('?');
+          const capRes = await CapacitorHttp.get({
+            url: cleanTarget,
+            params: allParams,
+            headers,
+            responseType: 'text',
+            connectTimeout: 12000,
+            readTimeout: 45000,
+          });
+          return { status: capRes.status, data: parseJsonSafe(capRes.data) ?? capRes.data };
+        }
+
+        // 3. Direct browser fetch fallback (if CORS permitted by provider)
+        const webRes = await fetch(targetUrl, {
+          signal: AbortSignal.timeout(12000),
+          headers: { Accept: 'application/json, */*' },
+        });
+        const text = await webRes.text().catch(() => '');
+        return { status: webRes.status, data: parseJsonSafe(text) ?? text };
+      },
+      uaPreset
+    );
+
+    if (response.status === 401) {
+      throw new Error(
+        'Identifiants Xtream refusés (HTTP 401). Vérifiez l’identifiant, le mot de passe et la validité de votre abonnement.'
+      );
     }
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(`Le serveur Xtream a répondu par une erreur (HTTP ${res.status}).`);
+    if (response.status === 403) {
+      throw new Error(
+        'Votre fournisseur bloque encore l’accès (HTTP 403) malgré les profils Smarters Pro / TiviMate / VLC. Vérifiez dans Paramètres → APK → Profil User-Agent IPTV ou si votre abonnement est limité à une adresse MAC / un seul appareil.'
+      );
     }
-    return typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`Le serveur Xtream a répondu par une erreur (HTTP ${response.status}).`);
+    }
+    return parseJsonSafe(response.data);
   };
   const rows = async (params: Record<string, string>): Promise<Row[]> => {
     const data = await call(params).catch(() => []);
@@ -149,20 +231,27 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
 
 /** Direct to the provider in the Fire TV / Android app, through the web server in a browser. */
 export async function xtreamRequest(action: XtreamAction, body: XtreamRequestBody): Promise<any> {
-  if (isNativeApp()) return xtreamDirect(action, body);
+  const uaPreset = body.userAgentPreset || readStoredXtreamUaPreset();
+  if (isNativeApp()) return xtreamDirect(action, { ...body, userAgentPreset: uaPreset });
   const res = await fetch(action === 'connect' ? '/api/xtream' : `/api/xtream/${action}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, userAgentPreset: uaPreset }),
   });
   const data = await res.json();
   if (!res.ok) {
     const message = String(data.error || 'Connexion Xtream Codes refusée.');
-    throw new Error(
-      message.includes('HTTP 403')
-        ? 'Votre fournisseur bloque la version web de Xalam Pro. Utilisez l’application Fire TV / Android, qui s’y connecte directement.'
-        : message
-    );
+    if (message.includes('HTTP 403')) {
+      // Try direct browser fetch from the user's own IP (works if provider supports HTTPS/CORS)
+      try {
+        return await xtreamDirect(action, { ...body, userAgentPreset: uaPreset });
+      } catch {
+        throw new Error(
+          'Votre fournisseur bloque le serveur web cloud (HTTP 403). Installez l’APK Xalam Pro sur votre Fire TV pour vous connecter directement depuis votre connexion Wi-Fi.'
+        );
+      }
+    }
+    throw new Error(message);
   }
   return data;
 }
