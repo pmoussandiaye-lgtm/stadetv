@@ -84,11 +84,15 @@ interface XalamAndroidNativeInterface {
   startApkUpdate?: (apkUrl: string, expectedSha256: string, versionName: string) => string;
   getApkUpdateStatusJson?: () => string;
   installDownloadedApk?: () => string;
+  openTvTextInput?: (label: string, currentValue: string, inputKind: string) => boolean;
+  showSoftKeyboard?: (normX: number, normY: number) => boolean;
 }
 
 declare global {
   interface Window {
     XalamAndroidNative?: XalamAndroidNativeInterface;
+    __XALAM_NATIVE_INPUT_RESULT__?: (value: string) => void;
+    __XALAM_NATIVE_INPUT_CANCEL__?: () => void;
   }
 }
 
@@ -367,6 +371,58 @@ export async function checkForGithubAppUpdate(
       : `Votre TV est à jour (v${installed.versionName}).`,
     checkedAt,
   };
+}
+
+export function openNativeTvTextInput(params: {
+  label: string;
+  currentValue: string;
+  inputKind: string;
+  onResult: (nextValue: string) => void;
+  onCancel?: () => void;
+}): boolean {
+  const bridge = getBridge();
+  if (!bridge?.openTvTextInput || typeof window === 'undefined') return false;
+
+  window.__XALAM_NATIVE_INPUT_RESULT__ = (nextValue: string) => {
+    delete window.__XALAM_NATIVE_INPUT_RESULT__;
+    delete window.__XALAM_NATIVE_INPUT_CANCEL__;
+    params.onResult(nextValue);
+  };
+  window.__XALAM_NATIVE_INPUT_CANCEL__ = () => {
+    delete window.__XALAM_NATIVE_INPUT_RESULT__;
+    delete window.__XALAM_NATIVE_INPUT_CANCEL__;
+    params.onCancel?.();
+  };
+
+  try {
+    const opened = Boolean(
+      bridge.openTvTextInput(params.label, params.currentValue, params.inputKind)
+    );
+    if (!opened) {
+      delete window.__XALAM_NATIVE_INPUT_RESULT__;
+      delete window.__XALAM_NATIVE_INPUT_CANCEL__;
+    }
+    return opened;
+  } catch {
+    delete window.__XALAM_NATIVE_INPUT_RESULT__;
+    delete window.__XALAM_NATIVE_INPUT_CANCEL__;
+    return false;
+  }
+}
+
+export function triggerNativeSoftKeyboardForElement(el: HTMLElement): boolean {
+  const bridge = getBridge();
+  if (!bridge?.showSoftKeyboard || typeof window === 'undefined') return false;
+  try {
+    const rect = el.getBoundingClientRect();
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const nx = Math.max(0.05, Math.min(0.95, (rect.left + rect.width / 2) / w));
+    const ny = Math.max(0.05, Math.min(0.95, (rect.top + rect.height / 2) / h));
+    return Boolean(bridge.showSoftKeyboard(nx, ny));
+  } catch {
+    return false;
+  }
 }
 
 export function nativeXtreamHttpGet(

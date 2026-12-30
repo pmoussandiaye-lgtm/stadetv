@@ -428,7 +428,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                         e.preventDefault();
                         firstChannel.focus({ preventScroll: true });
                       }
-                    } else if (e.key === 'Enter' && displayedChannels.length > 0) {
+                    } else if (e.key === 'Enter' && hasSearch && displayedChannels.length > 0) {
                       e.preventDefault();
                       onSelectChannel(displayedChannels[0]);
                       e.currentTarget.blur();

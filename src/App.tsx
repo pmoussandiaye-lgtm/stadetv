@@ -122,7 +122,20 @@ import {
 } from './components/CastStudioModal';
 import { TvCastPlayerOverlay } from './components/TvCastPlayerOverlay';
 import { AppUpdateModal } from './components/AppUpdateModal';
-import { checkForGithubAppUpdate, getInstalledAppVersion } from './utils/nativeAndroidBridge';
+import { TvVirtualKeyboard } from './components/TvVirtualKeyboard';
+import {
+  checkForGithubAppUpdate,
+  getInstalledAppVersion,
+  openNativeTvTextInput,
+} from './utils/nativeAndroidBridge';
+import {
+  applyValueToReactInput,
+  isEditableTextElement,
+  resolveTvInputKind,
+  resolveTvInputLabel,
+  type TvEditableElement,
+  type TvInputKind,
+} from './utils/tvInputHelper';
 import type { AppUpdateCheckResult } from './utils/appUpdater';
 
 const STORAGE_KEYS = {
@@ -930,7 +943,59 @@ export default function App() {
     [allChannels, handleSelectChannel]
   );
 
+  const [tvKeyboardSession, setTvKeyboardSession] = useState<{
+    target: TvEditableElement;
+    label: string;
+    initialValue: string;
+    kind: TvInputKind;
+  } | null>(null);
+
+  const openTvKeyboardForElement = useCallback((el: TvEditableElement) => {
+    const label = resolveTvInputLabel(el);
+    const kind = resolveTvInputKind(el);
+    const currentValue = el.value;
+
+    // 1. Inside the Fire TV / Android TV APK: open the native Android EditText dialog
+    //    which guarantees the official Fire TV keyboard + Alexa voice dictation pops up.
+    const openedNative = openNativeTvTextInput({
+      label,
+      currentValue,
+      inputKind: kind,
+      onResult: (nextValue) => {
+        applyValueToReactInput(el, nextValue);
+        window.requestAnimationFrame(() => {
+          el.focus({ preventScroll: true });
+        });
+      },
+      onCancel: () => {
+        window.requestAnimationFrame(() => {
+          el.focus({ preventScroll: true });
+        });
+      },
+    });
+    if (openedNative) return;
+
+    // 2. In Fire TV Silk / Smart TV browser (or older APK): open our built-in D-pad TV keyboard.
+    setTvKeyboardSession({
+      target: el,
+      label,
+      initialValue: currentValue,
+      kind,
+    });
+  }, []);
+
   const handleBackNavigation = useCallback((): boolean => {
+    if (tvKeyboardSession) {
+      const prevEl = tvKeyboardSession.target;
+      setTvKeyboardSession(null);
+      if (prevEl && prevEl.isConnected) {
+        window.requestAnimationFrame(() => {
+          prevEl.focus({ preventScroll: true });
+        });
+      }
+      return true;
+    }
+
     const action = computeBackNavigationAction({
       showWelcomeScreen,
       hasZapDigits: Boolean(zapDigits),
@@ -981,6 +1046,7 @@ export default function App() {
         return false;
     }
   }, [
+    tvKeyboardSession,
     showWelcomeScreen,
     zapDigits,
     sourcesModalOpen,
@@ -1017,7 +1083,8 @@ export default function App() {
       sourcesModalOpen ||
       accountModalOpen ||
       parentalModal.open ||
-      isTvCastOverlayOpen
+      isTvCastOverlayOpen ||
+      tvKeyboardSession
   );
 
   // Lock background shell with HTML `inert` whenever a modal is open so Smart TV / Fire TV WebView
@@ -1034,16 +1101,21 @@ export default function App() {
       const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (key === 'Select') {
         if (activeEl && activeEl !== document.body) {
-          activeEl.click();
-          if (activeEl instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit'].includes(activeEl.type)) {
-            activeEl.focus();
+          if (isEditableTextElement(activeEl)) {
+            openTvKeyboardForElement(activeEl);
+            return true;
           }
+          activeEl.click();
           return true;
         }
         const topDialog = getTopmostDialog();
         if (topDialog) {
           const focused = focusInitialDialogElement(topDialog);
-          focused?.click();
+          if (focused && isEditableTextElement(focused)) {
+            openTvKeyboardForElement(focused);
+          } else {
+            focused?.click();
+          }
           return Boolean(focused);
         }
         return false;
@@ -1072,7 +1144,7 @@ export default function App() {
     return () => {
       delete window.__XALAM_DPAD__;
     };
-  }, []);
+  }, [openTvKeyboardForElement]);
 
   useEffect(() => {
     const syncDialogFocus = () => {
@@ -1134,6 +1206,7 @@ export default function App() {
     cast.role,
     cast.activeMedia?.id,
     dismissedCastMediaId,
+    tvKeyboardSession,
   ]);
 
   useEffect(() => {
@@ -1143,7 +1216,7 @@ export default function App() {
       const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
       if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
-        if (isTyping && e.key !== 'Escape') return;
+        if (isTyping && !tvKeyboardSession && e.key !== 'Escape') return;
         const handled = handleBackNavigation();
         if (handled) {
           e.preventDefault();
@@ -1151,8 +1224,21 @@ export default function App() {
         return;
       }
 
-      // Fire TV / Android TV / Smart TV remote center OK key ("Select" / OK / keyCode 23 / 66) + Enter on checkboxes
+      // Fire TV / Android TV / Smart TV remote center OK key ("Select" / OK / keyCode 23 / 66)
       const isTvSelect = isTvSelectKey(e.key, e.keyCode);
+
+      // Opening TV keyboard when pressing OK/Select (or Enter in TV browser mode) on an editable text input
+      if (
+        !tvKeyboardSession &&
+        activeEl &&
+        isEditableTextElement(activeEl) &&
+        (isTvSelect || (tvMode && e.key === 'Enter'))
+      ) {
+        e.preventDefault();
+        openTvKeyboardForElement(activeEl);
+        return;
+      }
+
       if (
         (isTvSelect || e.key === 'Enter') &&
         activeEl instanceof HTMLInputElement &&
@@ -1324,6 +1410,8 @@ export default function App() {
     handleBackNavigation,
     recallChannel,
     handleRecallChannel,
+    tvKeyboardSession,
+    openTvKeyboardForElement,
   ]);
 
   const zapPreviewChannel = useMemo(
@@ -2009,6 +2097,43 @@ export default function App() {
         {tvCastOverlayNode}
         {watchTogetherNode}
         {appUpdateModalNode}
+        {tvKeyboardSession && (
+          <TvVirtualKeyboard
+            label={tvKeyboardSession.label}
+            initialValue={tvKeyboardSession.initialValue}
+            kind={tvKeyboardSession.kind}
+            onChangeLive={(val) => {
+              if (tvKeyboardSession.target.isConnected) {
+                applyValueToReactInput(tvKeyboardSession.target, val);
+              }
+            }}
+            onConfirm={(val) => {
+              const targetEl = tvKeyboardSession.target;
+              if (targetEl.isConnected) {
+                applyValueToReactInput(targetEl, val);
+              }
+              setTvKeyboardSession(null);
+              if (targetEl.isConnected) {
+                window.requestAnimationFrame(() => {
+                  targetEl.focus({ preventScroll: true });
+                });
+              }
+            }}
+            onCancel={() => {
+              const targetEl = tvKeyboardSession.target;
+              const prevVal = tvKeyboardSession.initialValue;
+              if (targetEl.isConnected) {
+                applyValueToReactInput(targetEl, prevVal);
+              }
+              setTvKeyboardSession(null);
+              if (targetEl.isConnected) {
+                window.requestAnimationFrame(() => {
+                  targetEl.focus({ preventScroll: true });
+                });
+              }
+            }}
+          />
+        )}
       </>
     );
   }
@@ -2426,6 +2551,43 @@ export default function App() {
       {tvCastOverlayNode}
       {watchTogetherNode}
       {appUpdateModalNode}
+      {tvKeyboardSession && (
+        <TvVirtualKeyboard
+          label={tvKeyboardSession.label}
+          initialValue={tvKeyboardSession.initialValue}
+          kind={tvKeyboardSession.kind}
+          onChangeLive={(val) => {
+            if (tvKeyboardSession.target.isConnected) {
+              applyValueToReactInput(tvKeyboardSession.target, val);
+            }
+          }}
+          onConfirm={(val) => {
+            const targetEl = tvKeyboardSession.target;
+            if (targetEl.isConnected) {
+              applyValueToReactInput(targetEl, val);
+            }
+            setTvKeyboardSession(null);
+            if (targetEl.isConnected) {
+              window.requestAnimationFrame(() => {
+                targetEl.focus({ preventScroll: true });
+              });
+            }
+          }}
+          onCancel={() => {
+            const targetEl = tvKeyboardSession.target;
+            const prevVal = tvKeyboardSession.initialValue;
+            if (targetEl.isConnected) {
+              applyValueToReactInput(targetEl, prevVal);
+            }
+            setTvKeyboardSession(null);
+            if (targetEl.isConnected) {
+              window.requestAnimationFrame(() => {
+                targetEl.focus({ preventScroll: true });
+              });
+            }
+          }}
+        />
+      )}
 
       {accountModalOpen && (
         <AccountModal

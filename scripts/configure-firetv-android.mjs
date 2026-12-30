@@ -111,6 +111,13 @@ if (!manifest.includes('android:requestLegacyExternalStorage=')) {
   );
 }
 
+if (!manifest.includes('android:windowSoftInputMode=')) {
+  manifest = manifest.replace(
+    /<activity\b([^>]*android:name="[^"]*MainActivity"[^>]*)/,
+    '<activity$1 android:windowSoftInputMode="adjustResize"'
+  );
+}
+
 if (!manifest.includes('android.intent.category.LEANBACK_LAUNCHER')) {
   manifest = manifest.replace(
     /<category android:name="android\.intent\.category\.LAUNCHER"\s*\/>/,
@@ -1144,11 +1151,23 @@ public class XalamAppUpdater {
   // 4c. XalamNativeBridge.java (WebView JavascriptInterface -> window.XalamAndroidNative)
   const nativeBridgeJava = `${pkgLine}
 
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
+import android.text.InputType;
+import android.view.MotionEvent;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
@@ -1160,10 +1179,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class XalamNativeBridge {
+    private final Activity activity;
     private final Context context;
+    private final WebView webView;
 
-    public XalamNativeBridge(Context context) {
-        this.context = context;
+    public XalamNativeBridge(Activity activity, WebView webView) {
+        this.activity = activity;
+        this.context = activity;
+        this.webView = webView;
     }
 
     @JavascriptInterface
@@ -1414,6 +1437,156 @@ public class XalamNativeBridge {
             return false;
         }
     }
+
+    @JavascriptInterface
+    public boolean showSoftKeyboard(final float normX, final float normY) {
+        if (activity == null || webView == null) return false;
+        activity.runOnUiThread(() -> {
+            try {
+                webView.setFocusable(true);
+                webView.setFocusableInTouchMode(true);
+                webView.requestFocus();
+                float px = Math.max(4f, Math.min(webView.getWidth() - 4f, webView.getWidth() * normX));
+                float py = Math.max(4f, Math.min(webView.getHeight() - 4f, webView.getHeight() * normY));
+                long now = SystemClock.uptimeMillis();
+                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, px, py, 0);
+                MotionEvent up = MotionEvent.obtain(now, now + 25, MotionEvent.ACTION_UP, px, py, 0);
+                webView.dispatchTouchEvent(down);
+                webView.dispatchTouchEvent(up);
+                down.recycle();
+                up.recycle();
+                webView.postDelayed(() -> {
+                    InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.showSoftInput(webView, InputMethodManager.SHOW_FORCED);
+                    }
+                }, 70);
+            } catch (Exception ignored) {}
+        });
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean openTvTextInput(final String label, final String currentValue, final String inputKind) {
+        if (activity == null || webView == null) return false;
+        activity.runOnUiThread(() -> {
+            try {
+                final EditText editText = new EditText(activity);
+                editText.setSingleLine(true);
+                editText.setTextColor(Color.WHITE);
+                editText.setHintTextColor(Color.parseColor("#9699A0"));
+                editText.setBackgroundColor(Color.parseColor("#181B22"));
+                int pad = (int) (14 * activity.getResources().getDisplayMetrics().density);
+                editText.setPadding(pad, pad, pad, pad);
+
+                String safeKind = inputKind != null ? inputKind.toLowerCase() : "text";
+                if ("number".equals(safeKind)) {
+                    editText.setInputType(InputType.TYPE_CLASS_NUMBER);
+                } else if ("url".equals(safeKind)) {
+                    editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                } else if ("email".equals(safeKind)) {
+                    editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                } else if ("password".equals(safeKind)) {
+                    // Visible password mode prevents Fire TV autocorrect/autocaps while staying readable on TV
+                    editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                } else {
+                    editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                }
+
+                editText.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                String initial = currentValue != null ? currentValue : "";
+                editText.setText(initial);
+                editText.setSelection(initial.length());
+
+                LinearLayout container = new LinearLayout(activity);
+                container.setOrientation(LinearLayout.VERTICAL);
+                container.setPadding(pad * 2, pad, pad * 2, pad);
+                container.addView(editText);
+
+                String dialogTitle = (label != null && !label.trim().isEmpty()) ? label.trim() : "Saisie télécommande TV";
+
+                final AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(dialogTitle)
+                    .setView(container)
+                    .setPositiveButton("Valider", (d, which) -> {
+                        String result = editText.getText() != null ? editText.getText().toString() : "";
+                        hideIme(editText);
+                        deliverNativeInputResult(result);
+                    })
+                    .setNegativeButton("Annuler", (d, which) -> {
+                        hideIme(editText);
+                        deliverNativeInputCancel();
+                    })
+                    .create();
+
+                editText.setOnEditorActionListener((v, actionId, event) -> {
+                    if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_SEARCH) {
+                        String result = editText.getText() != null ? editText.getText().toString() : "";
+                        hideIme(editText);
+                        dialog.dismiss();
+                        deliverNativeInputResult(result);
+                        return true;
+                    }
+                    return false;
+                });
+
+                dialog.setOnCancelListener(d -> {
+                    hideIme(editText);
+                    deliverNativeInputCancel();
+                });
+
+                dialog.setOnShowListener(d -> {
+                    editText.requestFocus();
+                    editText.postDelayed(() -> {
+                        InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.showSoftInput(editText, InputMethodManager.SHOW_FORCED);
+                        }
+                    }, 100);
+                });
+
+                if (dialog.getWindow() != null) {
+                    dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+                }
+                dialog.show();
+            } catch (Exception e) {
+                deliverNativeInputCancel();
+            }
+        });
+        return true;
+    }
+
+    private void hideIme(EditText editText) {
+        try {
+            InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(editText.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void deliverNativeInputResult(final String value) {
+        if (webView == null) return;
+        final String quoted = JSONObject.quote(value != null ? value : "");
+        webView.post(() -> {
+            webView.requestFocus();
+            webView.evaluateJavascript(
+                "(function(){ if (window.__XALAM_NATIVE_INPUT_RESULT__) window.__XALAM_NATIVE_INPUT_RESULT__(" + quoted + "); })()",
+                null
+            );
+        });
+    }
+
+    private void deliverNativeInputCancel() {
+        if (webView == null) return;
+        webView.post(() -> {
+            webView.requestFocus();
+            webView.evaluateJavascript(
+                "(function(){ if (window.__XALAM_NATIVE_INPUT_CANCEL__) window.__XALAM_NATIVE_INPUT_CANCEL__(); })()",
+                null
+            );
+        });
+    }
 }
 `;
   fs.writeFileSync(path.join(javaPkgDir, 'XalamNativeBridge.java'), nativeBridgeJava, 'utf8');
@@ -1422,10 +1595,12 @@ public class XalamNativeBridge {
   const fireTvMainActivity = `${pkgLine}
 
 import android.content.Intent;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -1484,6 +1659,20 @@ public class MainActivity extends BridgeActivity {
         }, 450);
     }
 
+    private boolean isSoftKeyboardVisible() {
+        try {
+            View decorView = getWindow().getDecorView();
+            Rect r = new Rect();
+            decorView.getWindowVisibleDisplayFrame(r);
+            int screenHeight = decorView.getRootView().getHeight();
+            if (screenHeight <= 0) return false;
+            int keypadHeight = screenHeight - r.bottom;
+            return keypadHeight > screenHeight * 0.15;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @Override
     public void onStart() {
         super.onStart();
@@ -1494,7 +1683,7 @@ public class MainActivity extends BridgeActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             settings.setDomStorageEnabled(true);
             if (!nativeBridgeAttached) {
-                webView.addJavascriptInterface(new XalamNativeBridge(this), "XalamAndroidNative");
+                webView.addJavascriptInterface(new XalamNativeBridge(this, webView), "XalamAndroidNative");
                 nativeBridgeAttached = true;
             }
             webView.setFocusable(true);
@@ -1514,6 +1703,10 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        // Ne jamais intercepter la télécommande quand le clavier système Fire TV est ouvert
+        if (isSoftKeyboardVisible()) {
+            return super.dispatchKeyEvent(event);
+        }
         int keyCode = event.getKeyCode();
         if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
             if (this.bridge != null && this.bridge.getWebView() != null) {
