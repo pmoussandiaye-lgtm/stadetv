@@ -117,7 +117,13 @@ html.dark[data-theme-accent]:not([data-theme-accent='obsidian']) .bg-\[\#0D0F12\
   background-color: var(--xalam-bg-panel) !important;
 }
 
-/* Smart TV / Fire TV 10-foot high-visibility D-Pad focus ring */
+/* Smart TV / Fire TV 10-foot high-visibility Smarters Pro D-Pad focus ring */
+.tv-mode button,
+.tv-mode a[href],
+.tv-mode [role="tab"] {
+  transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
 .tv-mode button:focus,
 .tv-mode a:focus,
 .tv-mode input:focus,
@@ -126,9 +132,18 @@ html.dark[data-theme-accent]:not([data-theme-accent='obsidian']) .bg-\[\#0D0F12\
 .tv-mode *:focus-visible {
   outline: 3px solid var(--xalam-accent-bright) !important;
   outline-offset: -2px !important;
-  box-shadow: inset 0 0 0 2px #ffffff, 0 0 0 3px var(--xalam-focus-glow) !important;
+  box-shadow:
+    inset 0 0 0 2px #ffffff,
+    0 0 0 4px var(--xalam-focus-glow),
+    0 8px 22px rgba(0, 0, 0, 0.45) !important;
   position: relative;
   z-index: 20;
+}
+
+.tv-mode [role="dialog"] button:focus,
+.tv-mode [role="dialog"] a:focus,
+.tv-mode [data-tv-card="true"]:focus {
+  transform: scale(1.02);
 }
 
 .tv-mode {

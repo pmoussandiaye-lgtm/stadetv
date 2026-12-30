@@ -158,8 +158,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const hlsRef = useRef<Hls | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
-  const [isMuted, setIsMuted] = useState(true);
-  const [volume, setVolume] = useState(0.8);
+  const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolume] = useState(0.9);
+  const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
+  const isMutedRef = useRef(false);
+  const volumeRef = useRef(0.9);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [aspectMode, setAspectMode] = useState<AspectMode>('contain');
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -207,6 +210,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [dvrNotice, setDvrNotice] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  useEffect(() => {
+    volumeRef.current = volume;
+  }, [volume]);
+
+  // If a strict browser blocked unmuted autoplay before first interaction, restore sound
+  // automatically on the very first tap, click, or TV remote keypress.
+  useEffect(() => {
+    if (!autoplayMutedFallback) return;
+    const restoreSound = () => {
+      const video = videoRef.current;
+      setAutoplayMutedFallback(false);
+      isMutedRef.current = false;
+      setIsMuted(false);
+      if (video) {
+        video.muted = false;
+        video.volume = volumeRef.current > 0 ? volumeRef.current : 0.9;
+        if (video.paused) {
+          void video.play().catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('pointerdown', restoreSound, { once: true, capture: true });
+    window.addEventListener('keydown', restoreSound, { once: true, capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', restoreSound, { capture: true });
+      window.removeEventListener('keydown', restoreSound, { capture: true });
+    };
+  }, [autoplayMutedFallback]);
 
   useEffect(() => {
     setStatsOsdOpen(proSettings.showStreamStatsOsd);
@@ -473,8 +509,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           // Ignore seek before metadata ready
         }
       }
-      video.muted = isMuted;
-      video.volume = volume;
+      const desiredMuted = isMutedRef.current;
+      const desiredVolume = volumeRef.current;
+      video.muted = desiredMuted;
+      video.volume = desiredVolume;
       video.playbackRate = playbackRate;
       video
         .play()
@@ -482,10 +520,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (!cancelled && !failed) {
             setIsPlaying(true);
             setPlayerState(usingFallbackStream ? 'fallback' : 'playing');
+            if (!desiredMuted) {
+              setAutoplayMutedFallback(false);
+            }
           }
         })
         .catch(() => {
-          if (!cancelled && !failed) {
+          if (cancelled || failed) return;
+          if (!desiredMuted) {
+            // Browser autoplay policy blocked unmuted start before first gesture:
+            // start playback immediately and automatically unmute on first interaction.
+            video.muted = true;
+            isMutedRef.current = true;
+            setIsMuted(true);
+            setAutoplayMutedFallback(true);
+            video
+              .play()
+              .then(() => {
+                if (!cancelled && !failed) {
+                  setIsPlaying(true);
+                  setPlayerState(usingFallbackStream ? 'fallback' : 'playing');
+                }
+              })
+              .catch(() => {
+                if (!cancelled && !failed) {
+                  setIsPlaying(false);
+                  setPlayerState('paused');
+                }
+              });
+          } else {
             setIsPlaying(false);
             setPlayerState('paused');
           }
@@ -731,7 +794,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         return;
       }
 
-      if (document.fullscreenElement) {
+      if (document.fullscreenElement && !document.querySelector('[role="dialog"]')) {
         pokeOsd();
         if (e.key === ' ') {
           e.preventDefault();
@@ -789,24 +852,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const toggleMute = () => {
     const video = videoRef.current;
     const nextMuted = !isMuted;
+    setAutoplayMutedFallback(false);
+    isMutedRef.current = nextMuted;
     setIsMuted(nextMuted);
     if (video) {
       video.muted = nextMuted;
       if (!nextMuted && video.volume === 0) {
-        video.volume = 0.7;
-        setVolume(0.7);
+        video.volume = 0.8;
+        volumeRef.current = 0.8;
+        setVolume(0.8);
       }
     }
   };
 
   const handleVolumeChange = (nextVol: number) => {
+    setAutoplayMutedFallback(false);
+    volumeRef.current = nextVol;
     setVolume(nextVol);
+    const nextMuted = nextVol === 0;
+    isMutedRef.current = nextMuted;
     const video = videoRef.current;
     if (video) {
       video.volume = nextVol;
-      video.muted = nextVol === 0;
+      video.muted = nextMuted;
     }
-    setIsMuted(nextVol === 0);
+    setIsMuted(nextMuted);
   };
 
   const handleLevelChange = (levelIndex: number) => {

@@ -81,8 +81,26 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
   const [sendingLocal, setSendingLocal] = useState(false);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const startTvBtnRef = useRef<HTMLButtonElement | null>(null);
+  const tvTabRef = useRef<HTMLButtonElement | null>(null);
+  const phoneTabRef = useRef<HTMLButtonElement | null>(null);
 
   const supportsWebRtcCapture = canCaptureVideoStream();
+
+  // Always auto-focus "Démarrer le Récepteur TV" on open (and scroll cleanly into view)
+  // so Fire TV / Android TV users can press OK immediately without hunting for the button.
+  useEffect(() => {
+    if (activeTab !== 'tv' || cast.role === 'tv') return;
+    const id = window.requestAnimationFrame(() => {
+      const btn = startTvBtnRef.current;
+      if (!btn) return;
+      const active = document.activeElement;
+      if (active === tvTabRef.current || active === phoneTabRef.current) return;
+      btn.focus({ preventScroll: true });
+      btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [activeTab, cast.role]);
 
   useEffect(() => {
     let active = true;
@@ -191,14 +209,14 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white dark:bg-[#111316] border border-[#DDDCD5] dark:border-[#2A2D34] shadow-2xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-[#DDDCD5] dark:border-[#22252A] flex items-center justify-between gap-3 shrink-0">
+      <div className="w-full max-w-3xl max-h-[92vh] flex flex-col bg-white dark:bg-[#111316] border border-[#DDDCD5] dark:border-[#2A2D34] shadow-2xl overflow-hidden">
+        <div className="px-4 sm:px-5 py-3 border-b border-[#DDDCD5] dark:border-[#22252A] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 bg-[#D9381E] text-white flex items-center justify-center shrink-0">
               <Cast className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h2 className="font-display text-xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE] truncate">
+              <h2 className="font-display text-lg sm:text-xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE] truncate">
                 Xalam Cast · Téléphone → TV
               </h2>
               <p className="text-[11px] text-[#5C5F66] dark:text-[#9699A0] truncate">
@@ -211,9 +229,9 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
             type="button"
             data-testid="cast-modal-close-header"
             onClick={onClose}
-            className="px-3 h-8 border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#181B20] hover:border-[#D9381E] text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] inline-flex items-center gap-1.5 shrink-0 transition-colors"
+            className="px-4 h-10 sm:h-11 border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#181B20] hover:border-[#D9381E] text-xs sm:text-sm font-semibold text-[#121316] dark:text-[#F3F2EE] inline-flex items-center gap-1.5 shrink-0 transition-colors"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
             <span>Fermer</span>
           </button>
         </div>
@@ -224,12 +242,28 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
           className="grid grid-cols-2 border-b border-[#DDDCD5] dark:border-[#22252A] bg-[#F8F7F4] dark:bg-[#0D0F12] shrink-0"
         >
           <button
+            ref={tvTabRef}
             type="button"
             role="tab"
             aria-selected={activeTab === 'tv'}
             data-testid="cast-tab-tv"
-            onClick={() => setActiveTab('tv')}
-            className={`py-3 px-4 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 border-b-2 transition-colors ${
+            onClick={() => {
+              setActiveTab('tv');
+              if (cast.role !== 'tv') {
+                window.requestAnimationFrame(() => {
+                  startTvBtnRef.current?.focus({ preventScroll: true });
+                });
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowRight' || e.key === 'Right') {
+                e.preventDefault();
+                e.stopPropagation();
+                setActiveTab('phone');
+                phoneTabRef.current?.focus({ preventScroll: true });
+              }
+            }}
+            className={`min-h-[44px] py-2.5 px-4 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 border-b-2 transition-colors ${
               activeTab === 'tv'
                 ? 'border-[#D9381E] text-[#121316] dark:text-white bg-white dark:bg-[#111316]'
                 : 'border-transparent text-[#5C5F66] dark:text-[#8E929B] hover:text-[#121316] dark:hover:text-white'
@@ -239,12 +273,21 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
             <span>1. Récepteur TV (Sur ma télé)</span>
           </button>
           <button
+            ref={phoneTabRef}
             type="button"
             role="tab"
             aria-selected={activeTab === 'phone'}
             data-testid="cast-tab-phone"
             onClick={() => setActiveTab('phone')}
-            className={`py-3 px-4 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 border-b-2 transition-colors ${
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'Left') {
+                e.preventDefault();
+                e.stopPropagation();
+                setActiveTab('tv');
+                tvTabRef.current?.focus({ preventScroll: true });
+              }
+            }}
+            className={`min-h-[44px] py-2.5 px-4 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 border-b-2 transition-colors ${
               activeTab === 'phone'
                 ? 'border-[#D9381E] text-[#121316] dark:text-white bg-white dark:bg-[#111316]'
                 : 'border-transparent text-[#5C5F66] dark:text-[#8E929B] hover:text-[#121316] dark:hover:text-white'
@@ -255,7 +298,7 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
           {cast.errorMessage && (
             <div
               role="alert"
@@ -278,29 +321,37 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
           )}
 
           {activeTab === 'tv' && (
-            <div className="space-y-4">
+            <div className="space-y-3">
               {cast.role !== 'tv' ? (
-                <div className="p-5 border border-[#DDDCD5] dark:border-[#242830] bg-[#FAF9F6] dark:bg-[#0D0F12] text-center space-y-3.5">
-                  <Tv className="w-10 h-10 mx-auto text-[#D9381E]" />
-                  <h3 className="font-display text-2xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE]">
-                    Activer cette TV comme récepteur
-                  </h3>
-                  <p className="text-xs sm:text-sm text-[#5C5F66] dark:text-[#9EA2AC] max-w-md mx-auto leading-relaxed">
-                    Générez un code TV à 6 chiffres et un QR Code. Une fois actif, vous pouvez même fermer cette fenêtre : toute vidéo envoyée depuis votre téléphone s’ouvrira automatiquement en plein écran.
-                  </p>
+                <div className="p-4 sm:p-5 border border-[#DDDCD5] dark:border-[#242830] bg-[#FAF9F6] dark:bg-[#0D0F12] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <span className="w-11 h-11 bg-[#D9381E]/15 border border-[#D9381E]/40 text-[#D9381E] flex items-center justify-center shrink-0 mt-0.5">
+                      <Tv className="w-6 h-6" />
+                    </span>
+                    <div className="min-w-0 space-y-1">
+                      <h3 className="font-display text-xl sm:text-2xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE] leading-tight">
+                        Activer cette TV comme récepteur
+                      </h3>
+                      <p className="text-xs sm:text-sm text-[#5C5F66] dark:text-[#9EA2AC] leading-relaxed">
+                        Générez un code TV à 6 chiffres et un QR Code. Toute vidéo envoyée depuis votre téléphone s’ouvrira automatiquement en plein écran.
+                      </p>
+                    </div>
+                  </div>
                   <button
+                    ref={startTvBtnRef}
                     type="button"
                     data-testid="cast-start-tv-btn"
+                    data-tv-autofocus="true"
                     onClick={() => cast.startTvReceiver()}
-                    className="h-11 px-6 bg-[#D9381E] hover:bg-[#B82D16] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                    className="min-h-[52px] px-6 bg-[#D9381E] hover:bg-[#B82D16] text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2.5 shrink-0 whitespace-nowrap transition-colors"
                   >
-                    <Wifi className="w-4 h-4" />
+                    <Wifi className="w-5 h-5" />
                     <span>Démarrer le Récepteur TV</span>
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-4 items-center p-4 sm:p-5 border border-[#DDDCD5] dark:border-[#242830] bg-[#FAF9F6] dark:bg-[#0D0F12]">
-                  <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3.5 items-center p-3.5 sm:p-4 border border-[#DDDCD5] dark:border-[#242830] bg-[#FAF9F6] dark:bg-[#0D0F12]">
+                  <div className="space-y-2.5">
                     <div className="flex items-center gap-2">
                       <span className="inline-block w-2.5 h-2.5 bg-emerald-500 animate-pulse" />
                       <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
@@ -316,7 +367,7 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
                       </p>
                       <p
                         data-testid="cast-tv-code-display"
-                        className="font-mono-num text-4xl sm:text-5xl font-bold tracking-[0.18em] text-[#121316] dark:text-white mt-1"
+                        className="font-mono-num text-3xl sm:text-5xl font-bold tracking-[0.18em] text-[#121316] dark:text-white mt-0.5"
                       >
                         {cast.roomCode ? formatCastCodeDisplay(cast.roomCode) : '--- ---'}
                       </p>
@@ -326,7 +377,7 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
                       Scannez le QR Code avec l’appareil photo de votre téléphone ou saisissez ces 6 chiffres dans <strong>Cast TV → Envoyer depuis mon téléphone</strong>.
                     </p>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <span
                         data-testid="cast-tv-phone-count"
                         className="px-2.5 py-1 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] text-xs font-mono-num font-semibold text-[#121316] dark:text-[#F3F2EE] inline-flex items-center gap-1.5"
@@ -345,17 +396,18 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
                             setCopiedLink(true);
                             window.setTimeout(() => setCopiedLink(false), 1800);
                           }}
-                          className="px-2.5 py-1 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] hover:border-[#D9381E] text-xs font-medium text-[#121316] dark:text-[#F3F2EE] inline-flex items-center gap-1.5"
+                          className="px-3.5 min-h-[42px] border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] hover:border-[#D9381E] text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] inline-flex items-center gap-1.5"
                         >
-                          {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedLink ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
                           <span>{copiedLink ? 'Lien copié' : 'Copier le lien téléphone'}</span>
                         </button>
                       )}
 
                       <button
                         type="button"
+                        data-testid="cast-stop-tv-btn"
                         onClick={cast.stopTvReceiver}
-                        className="px-2.5 py-1 border border-[#DDDCD5] dark:border-[#2A2D34] hover:border-red-500 text-xs font-medium text-[#5C5F66] dark:text-[#9699A0] hover:text-red-500"
+                        className="px-3.5 min-h-[42px] border border-[#DDDCD5] dark:border-[#2A2D34] hover:border-red-500 text-xs font-semibold text-[#5C5F66] dark:text-[#9699A0] hover:text-red-500"
                       >
                         Arrêter le récepteur
                       </button>
@@ -363,11 +415,11 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
                   </div>
 
                   {qrDataUrl && (
-                    <div className="mx-auto sm:mx-0 p-3 bg-white border border-[#DDDCD5] text-center space-y-1.5 shrink-0">
+                    <div className="mx-auto sm:mx-0 p-2.5 bg-white border border-[#DDDCD5] text-center space-y-1 shrink-0">
                       <img
                         src={qrDataUrl}
                         alt={`QR Code Xalam Cast TV ${cast.roomCode}`}
-                        className="w-40 h-40 mx-auto"
+                        className="w-32 h-32 sm:w-36 sm:h-36 mx-auto"
                       />
                       <p className="text-[10px] font-mono-num uppercase tracking-wider text-[#5C5F66]">
                         Scanner avec le téléphone
@@ -377,7 +429,7 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
                 </div>
               )}
 
-              <div className="p-3.5 border border-[#ECEAE3] dark:border-[#1E2128] text-xs text-[#5C5F66] dark:text-[#9699A0] space-y-1">
+              <div className="p-3 border border-[#ECEAE3] dark:border-[#1E2128] text-xs text-[#5C5F66] dark:text-[#9699A0] space-y-1">
                 <p className="font-semibold text-[#121316] dark:text-[#E5E7EB]">
                   Compatible avec toutes vos sources vidéo :
                 </p>
@@ -758,7 +810,7 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
           )}
         </div>
 
-        <div className="px-4 sm:px-5 py-3 border-t border-[#DDDCD5] dark:border-[#22252A] bg-[#F8F7F4] dark:bg-[#0D0F12] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-2.5 border-t border-[#DDDCD5] dark:border-[#22252A] bg-[#F8F7F4] dark:bg-[#0D0F12] flex items-center justify-between gap-3 shrink-0">
           <p className="text-[11px] text-[#5C5F66] dark:text-[#8E929B] truncate">
             {cast.role === 'tv' && cast.roomCode
               ? `Récepteur TV actif en arrière-plan · Code ${formatCastCodeDisplay(cast.roomCode)}`
@@ -768,10 +820,11 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
           </p>
           <button
             type="button"
+            data-testid="cast-modal-close-footer"
             onClick={onClose}
-            className="px-4 h-9 bg-[#D9381E] hover:bg-[#B82D16] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+            className="px-5 h-10 sm:h-11 bg-[#D9381E] hover:bg-[#B82D16] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shrink-0"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
             <span>Fermer</span>
           </button>
         </div>

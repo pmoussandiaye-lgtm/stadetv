@@ -28,9 +28,23 @@ if (!fs.existsSync(manifestPath)) {
   process.exit(1);
 }
 
-// 1. Patch android/app/build.gradle to include AndroidX Media3 (Hardware ExoPlayer: HLS, DASH, RTSP, TS, MKV, AC3)
+// 1. Patch android/app/build.gradle: versionCode/versionName (for in-place TV updates) + Media3 ExoPlayer
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  const rawVersionCode = Number(process.env.XALAM_VERSION_CODE || Math.floor(Date.now() / 60000));
+  const versionCode =
+    Number.isFinite(rawVersionCode) && rawVersionCode > 1
+      ? Math.floor(rawVersionCode)
+      : Math.floor(Date.now() / 60000);
+  const versionName = (process.env.XALAM_VERSION_NAME || '2.0.0').trim().replace(/"/g, '') || '2.0.0';
+
+  if (/versionCode\s+\d+/.test(gradle)) {
+    gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+  }
+  if (/versionName\s+"[^"]*"/.test(gradle)) {
+    gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+  }
+
   if (!gradle.includes('androidx.media3:media3-exoplayer')) {
     gradle = gradle.replace(
       /dependencies\s*\{/,
@@ -41,9 +55,11 @@ if (fs.existsSync(appGradlePath)) {
         `    implementation "androidx.media3:media3-exoplayer-rtsp:1.4.1"\n` +
         `    implementation "androidx.media3:media3-ui:1.4.1"`
     );
-    fs.writeFileSync(appGradlePath, gradle, 'utf8');
-    console.log('✓ Dépendances AndroidX Media3 / ExoPlayer matériel ajoutées dans android/app/build.gradle.');
   }
+  fs.writeFileSync(appGradlePath, gradle, 'utf8');
+  console.log(
+    `✓ android/app/build.gradle configuré (v${versionName}, versionCode ${versionCode}, Media3 ExoPlayer).`
+  );
 }
 
 // 2. Patch AndroidManifest.xml for Amazon Fire TV & Android TV (Leanback + Cleartext + DVR + Media3 Activity)
@@ -54,6 +70,7 @@ const requiredPermissions = [
   `<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />`,
   `<uses-permission android:name="android.permission.WAKE_LOCK" />`,
   `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />`,
+  `<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />`,
   `<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />`,
   `<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />`,
 ];
@@ -117,16 +134,37 @@ if (!manifest.includes('XalamNativePlayerActivity')) {
       `            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"\n` +
       `            android:screenOrientation="sensorLandscape"\n` +
       `            android:theme="@style/Theme.AppCompat.NoActionBar" />\n\n` +
-      `        <service\n` +
+        `        <service\n` +
       `            android:name=".XalamDvrService"\n` +
       `            android:exported="false"\n` +
-      `            android:foregroundServiceType="dataSync" />\n` +
+      `            android:foregroundServiceType="dataSync" />\n\n` +
+      `        <provider\n` +
+      `            android:name=".XalamUpdateFileProvider"\n` +
+      `            android:authorities="\${applicationId}.xalamupdater"\n` +
+      `            android:exported="false"\n` +
+      `            android:grantUriPermissions="true">\n` +
+      `            <meta-data\n` +
+      `                android:name="android.support.FILE_PROVIDER_PATHS"\n` +
+      `                android:resource="@xml/xalam_update_paths" />\n` +
+      `        </provider>\n` +
       `    </application>`
   );
 }
 
+// Write FileProvider paths XML restricted strictly to our private OTA APK folder
+{
+  const xmlDir = path.join(appMainDir, 'res', 'xml');
+  fs.mkdirSync(xmlDir, { recursive: true });
+  const updatePathsXml = `<?xml version="1.0" encoding="utf-8"?>\n` +
+    `<paths>\n` +
+    `    <external-files-path name="xalam_updates_ext" path="Download/xalam-updates/" />\n` +
+    `    <cache-path name="xalam_updates_cache" path="xalam-updates/" />\n` +
+    `</paths>\n`;
+  fs.writeFileSync(path.join(xmlDir, 'xalam_update_paths.xml'), updatePathsXml, 'utf8');
+}
+
 fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('✓ AndroidManifest.xml configuré pour Fire TV, ExoPlayer matériel et service DVR.');
+console.log('✓ AndroidManifest.xml configuré pour Fire TV, ExoPlayer matériel, DVR et mises à jour OTA.');
 
 // 3a. Fallback Fire TV banner generator (320x180)
 function buildTvBannerPng() {
@@ -773,6 +811,320 @@ public class XalamDvrService extends Service {
 `;
   fs.writeFileSync(path.join(javaPkgDir, 'XalamDvrService.java'), dvrServiceJava, 'utf8');
 
+  // 4b-bis. XalamUpdateFileProvider.java (dedicated FileProvider subclass to avoid collision with Capacitor)
+  const updateFileProviderJava = `${pkgLine}
+
+import androidx.core.content.FileProvider;
+
+public class XalamUpdateFileProvider extends FileProvider {
+}
+`;
+  fs.writeFileSync(path.join(javaPkgDir, 'XalamUpdateFileProvider.java'), updateFileProviderJava, 'utf8');
+
+  // 4b-ter. XalamAppUpdater.java (In-place Fire TV / Android TV OTA APK downloader, SHA-256 verifier & installer)
+  const appUpdaterJava = `${pkgLine}
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.Settings;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
+
+public class XalamAppUpdater {
+    private static final Set<String> ALLOWED_HOSTS = new HashSet<>(Arrays.asList(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
+    ));
+
+    private static final AtomicBoolean busy = new AtomicBoolean(false);
+    private static volatile String state = "idle";
+    private static volatile int progress = 0;
+    private static volatile long bytesDownloaded = 0L;
+    private static volatile long totalBytes = 0L;
+    private static volatile String targetVersionName = "";
+    private static volatile String lastError = "";
+    private static volatile String downloadedApkPath = "";
+
+    public static JSONObject getAppVersionJson(Context ctx) {
+        JSONObject obj = new JSONObject();
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            PackageInfo info = pm.getPackageInfo(ctx.getPackageName(), 0);
+            long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? info.getLongVersionCode()
+                : info.versionCode;
+            obj.put("appId", ctx.getPackageName());
+            obj.put("versionCode", versionCode);
+            obj.put("versionName", info.versionName != null ? info.versionName : "2.0.0");
+        } catch (Exception e) {
+            try {
+                obj.put("appId", ctx.getPackageName());
+                obj.put("versionCode", 1);
+                obj.put("versionName", "2.0.0");
+            } catch (Exception ignored) {}
+        }
+        return obj;
+    }
+
+    public static boolean canInstallPackages(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+        try {
+            return ctx.getPackageManager().canRequestPackageInstalls();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean openInstallPermissionSettings(Context ctx) {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + ctx.getPackageName())
+                );
+            } else {
+                intent = new Intent(Settings.ACTION_SECURITY_SETTINGS);
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_SECURITY_SETTINGS);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(fallback);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+    }
+
+    public static JSONObject getStatusJson() {
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("state", state);
+            obj.put("progress", progress);
+            obj.put("bytesDownloaded", bytesDownloaded);
+            obj.put("totalBytes", totalBytes);
+            obj.put("versionName", targetVersionName);
+            if (lastError != null && !lastError.isEmpty()) {
+                obj.put("error", lastError);
+            }
+        } catch (Exception ignored) {}
+        return obj;
+    }
+
+    private static boolean isAllowedGithubHttpsUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            URL u = new URL(rawUrl.trim());
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+            return ALLOWED_HOSTS.contains(host);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static File resolveUpdateFile(Context ctx) {
+        File extDownloads = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        File baseDir = extDownloads != null
+            ? new File(extDownloads, "xalam-updates")
+            : new File(ctx.getCacheDir(), "xalam-updates");
+        if (!baseDir.exists()) baseDir.mkdirs();
+        return new File(baseDir, "Xalam-Pro-Update.apk");
+    }
+
+    public static JSONObject startDownloadAndInstall(
+        Context ctx,
+        String apkUrl,
+        String expectedSha256,
+        String versionName
+    ) {
+        if (!isAllowedGithubHttpsUrl(apkUrl)) {
+            state = "error";
+            lastError = "Lien de mise à jour refusé : seuls les APK HTTPS provenant de GitHub sont autorisés.";
+            return getStatusJson();
+        }
+        if (!busy.compareAndSet(false, true)) {
+            return getStatusJson();
+        }
+
+        final Context appCtx = ctx.getApplicationContext();
+        targetVersionName = versionName != null ? versionName : "";
+        state = "downloading";
+        progress = 0;
+        bytesDownloaded = 0L;
+        totalBytes = 0L;
+        lastError = "";
+        downloadedApkPath = "";
+
+        new Thread(() -> {
+            File outFile = resolveUpdateFile(appCtx);
+            try {
+                HttpURLConnection conn = openValidatedGithubConnection(apkUrl);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    throw new Exception("GitHub a répondu avec le code HTTP " + code);
+                }
+
+                long contentLength = conn.getContentLengthLong();
+                totalBytes = Math.max(0L, contentLength);
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+
+                if (outFile.exists()) outFile.delete();
+                byte[] buf = new byte[32768];
+                try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(outFile)) {
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        fos.write(buf, 0, n);
+                        digest.update(buf, 0, n);
+                        bytesDownloaded += n;
+                        if (totalBytes > 0L) {
+                            progress = (int) Math.min(99L, (bytesDownloaded * 100L) / totalBytes);
+                        }
+                    }
+                    fos.flush();
+                } finally {
+                    conn.disconnect();
+                }
+
+                if (bytesDownloaded < 100_000L) {
+                    outFile.delete();
+                    throw new Exception("Fichier APK téléchargé incomplet.");
+                }
+
+                state = "verifying";
+                progress = 100;
+
+                if (expectedSha256 != null && expectedSha256.trim().length() == 64) {
+                    byte[] hashBytes = digest.digest();
+                    StringBuilder hex = new StringBuilder(64);
+                    for (byte b : hashBytes) {
+                        hex.append(String.format(Locale.US, "%02x", b));
+                    }
+                    if (!hex.toString().equalsIgnoreCase(expectedSha256.trim())) {
+                        outFile.delete();
+                        throw new Exception("Vérification SHA-256 échouée : fichier corrompu.");
+                    }
+                }
+
+                downloadedApkPath = outFile.getAbsolutePath();
+
+                if (!canInstallPackages(appCtx)) {
+                    state = "permission_required";
+                    openInstallPermissionSettings(appCtx);
+                } else {
+                    state = "installing";
+                    if (!launchInstaller(appCtx, outFile)) {
+                        state = "error";
+                        lastError = "Impossible d'ouvrir l'installateur Android TV.";
+                    }
+                }
+            } catch (Exception e) {
+                state = "error";
+                lastError = e.getMessage() != null ? e.getMessage() : "Échec du téléchargement de la mise à jour.";
+            } finally {
+                busy.set(false);
+            }
+        }, "XalamAppUpdaterWorker").start();
+
+        return getStatusJson();
+    }
+
+    public static JSONObject installDownloadedApk(Context ctx) {
+        Context appCtx = ctx.getApplicationContext();
+        File apkFile = downloadedApkPath != null && !downloadedApkPath.isEmpty()
+            ? new File(downloadedApkPath)
+            : resolveUpdateFile(appCtx);
+        if (!apkFile.exists() || apkFile.length() < 100_000L) {
+            state = "error";
+            lastError = "Aucun APK téléchargé trouvé. Relancez le téléchargement.";
+            return getStatusJson();
+        }
+        if (!canInstallPackages(appCtx)) {
+            state = "permission_required";
+            openInstallPermissionSettings(appCtx);
+            return getStatusJson();
+        }
+        state = "installing";
+        lastError = "";
+        if (!launchInstaller(appCtx, apkFile)) {
+            state = "error";
+            lastError = "Impossible d'ouvrir l'installateur Android TV.";
+        }
+        return getStatusJson();
+    }
+
+    private static HttpURLConnection openValidatedGithubConnection(String startUrl) throws Exception {
+        String current = startUrl;
+        for (int hops = 0; hops < 6; hops++) {
+            if (!isAllowedGithubHttpsUrl(current)) {
+                throw new Exception("Redirection bloquée hors de GitHub.");
+            }
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", "XalamPro-TV-Updater/2.0");
+            int status = conn.getResponseCode();
+            if (status == HttpURLConnection.HTTP_MOVED_PERM ||
+                status == HttpURLConnection.HTTP_MOVED_TEMP ||
+                status == HttpURLConnection.HTTP_SEE_OTHER ||
+                status == 307 || status == 308) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (location == null || location.trim().isEmpty()) {
+                    throw new Exception("Redirection GitHub vide.");
+                }
+                current = new URL(new URL(current), location).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new Exception("Trop de redirections lors du téléchargement GitHub.");
+    }
+
+    private static boolean launchInstaller(Context ctx, File apkFile) {
+        try {
+            Uri contentUri = XalamUpdateFileProvider.getUriForFile(
+                ctx,
+                ctx.getPackageName() + ".xalamupdater",
+                apkFile
+            );
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}
+`;
+  fs.writeFileSync(path.join(javaPkgDir, 'XalamAppUpdater.java'), appUpdaterJava, 'utf8');
+
   // 4c. XalamNativeBridge.java (WebView JavascriptInterface -> window.XalamAndroidNative)
   const nativeBridgeJava = `${pkgLine}
 
@@ -804,13 +1156,47 @@ public class XalamNativeBridge {
             obj.put("dvrUsb", true);
             obj.put("dvrNas", true);
             obj.put("externalPlayer", true);
+            obj.put("inAppUpdater", true);
             obj.put("androidApi", Build.VERSION.SDK_INT);
+            JSONObject ver = XalamAppUpdater.getAppVersionJson(context);
+            obj.put("versionCode", ver.optLong("versionCode", 1L));
+            obj.put("versionName", ver.optString("versionName", "2.0.0"));
             JSONArray usbArr = new JSONArray();
             List<String> usbs = XalamDvrService.discoverUsbDirs(context);
             for (String p : usbs) usbArr.put(p);
             obj.put("usbPaths", usbArr);
         } catch (Exception ignored) {}
         return obj.toString();
+    }
+
+    @JavascriptInterface
+    public String getAppVersionJson() {
+        return XalamAppUpdater.getAppVersionJson(context).toString();
+    }
+
+    @JavascriptInterface
+    public boolean canInstallApkUpdates() {
+        return XalamAppUpdater.canInstallPackages(context);
+    }
+
+    @JavascriptInterface
+    public boolean openInstallPermissionSettings() {
+        return XalamAppUpdater.openInstallPermissionSettings(context);
+    }
+
+    @JavascriptInterface
+    public String startApkUpdate(String apkUrl, String expectedSha256, String versionName) {
+        return XalamAppUpdater.startDownloadAndInstall(context, apkUrl, expectedSha256, versionName).toString();
+    }
+
+    @JavascriptInterface
+    public String getApkUpdateStatusJson() {
+        return XalamAppUpdater.getStatusJson().toString();
+    }
+
+    @JavascriptInterface
+    public String installDownloadedApk() {
+        return XalamAppUpdater.installDownloadedApk(context).toString();
     }
 
     @JavascriptInterface
@@ -931,6 +1317,7 @@ public class XalamNativeBridge {
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
@@ -1020,7 +1407,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+        int keyCode = event.getKeyCode();
+        if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
             if (this.bridge != null && this.bridge.getWebView() != null) {
                 WebView webView = this.bridge.getWebView();
                 webView.evaluateJavascript(
@@ -1033,6 +1421,29 @@ public class MainActivity extends BridgeActivity {
                 );
                 return true;
             }
+        }
+        String mappedKey = null;
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) mappedKey = "ArrowUp";
+        else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) mappedKey = "ArrowDown";
+        else if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) mappedKey = "ArrowLeft";
+        else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) mappedKey = "ArrowRight";
+        else if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER) mappedKey = "Select";
+        else if (
+            (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) &&
+            event.getDeviceId() != KeyCharacterMap.VIRTUAL_KEYBOARD
+        ) {
+            mappedKey = "Select";
+        }
+        if (mappedKey != null && this.bridge != null && this.bridge.getWebView() != null) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                final String jsKey = mappedKey;
+                WebView webView = this.bridge.getWebView();
+                webView.evaluateJavascript(
+                    "(function(){ return window.__XALAM_DPAD__ ? window.__XALAM_DPAD__('" + jsKey + "') : false; })()",
+                    null
+                );
+            }
+            return true;
         }
         return super.dispatchKeyEvent(event);
     }

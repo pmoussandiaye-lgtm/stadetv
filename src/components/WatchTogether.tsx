@@ -60,6 +60,7 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
   const timeRef = useRef(0);
   const liveRef = useRef(false);
   const pendingFileRef = useRef<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const retryRef = useRef<{ count: number; timer: number }>({ count: 0, timer: 0 });
   const closedRef = useRef(false);
 
@@ -393,6 +394,7 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
         ) : (
           <button
             type="button"
+            data-tv-autofocus="true"
             className={primary}
             disabled={busy}
             onClick={() => current && share({ url: current.url, title: current.title, kind: current.mediaKind }, current.currentTime)}
@@ -411,10 +413,22 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
         </button>
       </div>
       <div className={card}>
-        <label className={`${primary} cursor-pointer`}>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="video/*"
+          className="hidden"
+          disabled={busy || progress !== null}
+          onChange={(e) => shareFile(e.target.files?.[0])}
+        />
+        <button
+          type="button"
+          className={primary}
+          disabled={busy || progress !== null}
+          onClick={() => fileInputRef.current?.click()}
+        >
           <Film className="w-4 h-4" /> {progress === null ? 'Une vidéo de mon appareil' : `Envoi ${progress} %`}
-          <input type="file" accept="video/*" className="sr-only" disabled={busy || progress !== null} onChange={(e) => shareFile(e.target.files?.[0])} />
-        </label>
+        </button>
         <p className="text-xs text-[#5C5F66] dark:text-[#8E929B]">30 Mo maximum. Elle est effacée du serveur après la séance.</p>
       </div>
     </>
@@ -496,7 +510,7 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
         <div className="flex flex-wrap items-center gap-2 p-3 bg-[#0B0D10]">
           {canSync ? (
             <>
-              <button type="button" className={secondary} onClick={() => act(!playing, timeRef.current)}>
+              <button type="button" data-tv-autofocus="true" className={secondary} onClick={() => act(!playing, timeRef.current)}>
                 {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />} {playing ? 'Pause' : 'Lecture'}
               </button>
               {!live && (
@@ -533,8 +547,14 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
             <h2 className="font-display text-2xl font-semibold uppercase">Regarder ensemble</h2>
             <p className="text-xs text-[#5C5F66] dark:text-[#8E929B]">La même vidéo, en même temps, où que vous soyez.</p>
           </div>
-          <button type="button" aria-label="Fermer" className="p-2" onClick={() => { leave(); onClose(); }}>
-            <X className="w-5 h-5" />
+          <button
+            type="button"
+            aria-label="Fermer"
+            className="px-3.5 h-11 border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#181B20] hover:border-[#D9381E] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+            onClick={() => { leave(); onClose(); }}
+          >
+            <X className="w-4 h-4" />
+            <span>Fermer</span>
           </button>
         </div>
         {notice && (
@@ -544,7 +564,7 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
         )}
         <input aria-label="Votre prénom" className={field} value={name} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder="Votre prénom" />
         {initialRoomId ? (
-          <button type="button" className={`${primary} w-full`} disabled={busy} onClick={() => join(initialRoomId)}>
+          <button type="button" data-tv-autofocus="true" className={`${primary} w-full`} disabled={busy} onClick={() => join(initialRoomId)}>
             <LogIn className="w-4 h-4" /> Rejoindre la séance
           </button>
         ) : (

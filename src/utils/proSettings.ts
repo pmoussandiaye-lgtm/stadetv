@@ -40,6 +40,8 @@ export interface ProPlayerSettings {
   dvrStorageTarget: DvrStorageTarget;
   dvrCustomPath: string;
   dvrMaxMinutes: number;
+  githubUpdateRepo: string;
+  autoCheckUpdates: boolean;
 }
 
 export const PRO_SETTINGS_STORAGE_KEY = 'xalam_pro_settings_v1';
@@ -61,6 +63,8 @@ export const DEFAULT_PRO_SETTINGS: ProPlayerSettings = {
   dvrStorageTarget: 'internal',
   dvrCustomPath: '',
   dvrMaxMinutes: 120,
+  githubUpdateRepo: '',
+  autoCheckUpdates: true,
 };
 
 export const THEME_PRESET_META: Record<
@@ -271,6 +275,12 @@ export function normalizeProSettings(raw: unknown): ProPlayerSettings {
     dvrStorageTarget,
     dvrCustomPath: typeof obj.dvrCustomPath === 'string' ? obj.dvrCustomPath.trim().slice(0, 260) : '',
     dvrMaxMinutes,
+    githubUpdateRepo:
+      typeof obj.githubUpdateRepo === 'string' ? obj.githubUpdateRepo.trim().slice(0, 200) : '',
+    autoCheckUpdates:
+      typeof obj.autoCheckUpdates === 'boolean'
+        ? obj.autoCheckUpdates
+        : DEFAULT_PRO_SETTINGS.autoCheckUpdates,
   };
 }
 

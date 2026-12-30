@@ -1,4 +1,17 @@
 import type { BufferPreset, DvrStorageTarget, PreferredAudioLang } from './proSettings';
+import {
+  getBuildTimeAppVersion,
+  isRemoteVersionNewer,
+  isSafeGithubApkUrl,
+  normalizeGithubRepoInput,
+  parseGithubReleasePayload,
+  type AppUpdateCheckResult,
+  type GithubReleaseApiResponse,
+  type InstalledAppVersion,
+  type NativeApkUpdateStatus,
+  type RemoteAppUpdateInfo,
+  type XalamUpdateManifestJson,
+} from './appUpdater';
 
 export interface NativeAndroidCapabilities {
   isApk: boolean;
@@ -8,7 +21,10 @@ export interface NativeAndroidCapabilities {
   dvrUsb: boolean;
   dvrNas: boolean;
   externalPlayer: boolean;
+  inAppUpdater: boolean;
   androidApi: number;
+  versionCode?: number;
+  versionName?: string;
   usbPaths: string[];
 }
 
@@ -52,6 +68,12 @@ interface XalamAndroidNativeInterface {
   listDvrRecordingsJson?: () => string;
   playLocalRecording?: (filePath: string, title: string) => boolean;
   deleteRecording?: (filePath: string) => boolean;
+  getAppVersionJson?: () => string;
+  canInstallApkUpdates?: () => boolean;
+  openInstallPermissionSettings?: () => boolean;
+  startApkUpdate?: (apkUrl: string, expectedSha256: string, versionName: string) => string;
+  getApkUpdateStatusJson?: () => string;
+  installDownloadedApk?: () => string;
 }
 
 declare global {
@@ -68,6 +90,7 @@ export const WEB_FALLBACK_CAPABILITIES: NativeAndroidCapabilities = {
   dvrUsb: false,
   dvrNas: false,
   externalPlayer: false,
+  inAppUpdater: false,
   androidApi: 0,
   usbPaths: [],
 };
@@ -94,7 +117,10 @@ export function getNativeCapabilities(): NativeAndroidCapabilities {
       dvrUsb: Boolean(parsed.dvrUsb ?? true),
       dvrNas: Boolean(parsed.dvrNas ?? true),
       externalPlayer: Boolean(parsed.externalPlayer ?? true),
+      inAppUpdater: Boolean(parsed.inAppUpdater ?? Boolean(bridge.startApkUpdate)),
       androidApi: typeof parsed.androidApi === 'number' ? parsed.androidApi : 30,
+      versionCode: typeof parsed.versionCode === 'number' ? parsed.versionCode : undefined,
+      versionName: typeof parsed.versionName === 'string' ? parsed.versionName : undefined,
       usbPaths: Array.isArray(parsed.usbPaths)
         ? parsed.usbPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
         : [],
@@ -102,6 +128,235 @@ export function getNativeCapabilities(): NativeAndroidCapabilities {
   } catch {
     return { ...WEB_FALLBACK_CAPABILITIES };
   }
+}
+
+export function getInstalledAppVersion(): InstalledAppVersion {
+  const buildVer = getBuildTimeAppVersion();
+  const bridge = getBridge();
+  if (!bridge?.getAppVersionJson) return buildVer;
+  try {
+    const nativeVer = JSON.parse(bridge.getAppVersionJson()) as Partial<InstalledAppVersion>;
+    return {
+      appId: nativeVer.appId || buildVer.appId,
+      versionCode:
+        typeof nativeVer.versionCode === 'number' && nativeVer.versionCode > 0
+          ? nativeVer.versionCode
+          : buildVer.versionCode,
+      versionName:
+        typeof nativeVer.versionName === 'string' && nativeVer.versionName.trim()
+          ? nativeVer.versionName.trim()
+          : buildVer.versionName,
+      builtAt: buildVer.builtAt,
+      githubRepo: buildVer.githubRepo,
+    };
+  } catch {
+    return buildVer;
+  }
+}
+
+export function canNativeInstallUpdates(): boolean {
+  const bridge = getBridge();
+  if (!bridge?.canInstallApkUpdates) return false;
+  try {
+    return Boolean(bridge.canInstallApkUpdates());
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeInstallPermissionSettings(): boolean {
+  const bridge = getBridge();
+  if (!bridge?.openInstallPermissionSettings) return false;
+  try {
+    return Boolean(bridge.openInstallPermissionSettings());
+  } catch {
+    return false;
+  }
+}
+
+export function startNativeApkUpdate(params: {
+  apkUrl: string;
+  expectedSha256?: string;
+  versionName?: string;
+}): NativeApkUpdateStatus {
+  const bridge = getBridge();
+  if (!bridge?.startApkUpdate) {
+    return {
+      state: 'error',
+      progress: 0,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      error:
+        'L’installation automatique en 1 clic nécessite la version APK Xalam Pro (v2.1+) installée sur Fire TV / Android TV.',
+    };
+  }
+  if (!isSafeGithubApkUrl(params.apkUrl)) {
+    return {
+      state: 'error',
+      progress: 0,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      error: 'Lien APK refusé : seuls les liens HTTPS GitHub officiels sont acceptés.',
+    };
+  }
+  try {
+    const raw = bridge.startApkUpdate(
+      params.apkUrl,
+      params.expectedSha256 || '',
+      params.versionName || ''
+    );
+    return JSON.parse(raw) as NativeApkUpdateStatus;
+  } catch {
+    return {
+      state: 'error',
+      progress: 0,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      error: 'Impossible de démarrer le téléchargement de la mise à jour sur la TV.',
+    };
+  }
+}
+
+export function getNativeApkUpdateStatus(): NativeApkUpdateStatus | null {
+  const bridge = getBridge();
+  if (!bridge?.getApkUpdateStatusJson) return null;
+  try {
+    return JSON.parse(bridge.getApkUpdateStatusJson()) as NativeApkUpdateStatus;
+  } catch {
+    return null;
+  }
+}
+
+export function installDownloadedNativeApk(): NativeApkUpdateStatus {
+  const bridge = getBridge();
+  if (!bridge?.installDownloadedApk) {
+    return {
+      state: 'error',
+      progress: 0,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      error: 'Installateur natif indisponible hors APK Android TV.',
+    };
+  }
+  try {
+    return JSON.parse(bridge.installDownloadedApk()) as NativeApkUpdateStatus;
+  } catch {
+    return {
+      state: 'error',
+      progress: 0,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      error: 'Impossible de relancer l’installateur Android TV.',
+    };
+  }
+}
+
+/**
+ * Checks GitHub Releases for a newer Xalam Pro APK.
+ * Uses our server route first (faster + cached + avoids CORS issues), and falls back
+ * directly to public api.github.com when running standalone/offline inside Capacitor APK.
+ */
+export async function checkForGithubAppUpdate(
+  repoInput: string,
+  options?: { force?: boolean }
+): Promise<AppUpdateCheckResult> {
+  const installed = getInstalledAppVersion();
+  const checkedAt = new Date().toISOString();
+  const safeRepo = normalizeGithubRepoInput(repoInput || installed.githubRepo || '');
+
+  if (!safeRepo) {
+    return {
+      status: 'not_configured',
+      installed,
+      message:
+        'Indiquez votre dépôt GitHub (ex. monpseudo/xalam-pro) pour activer les mises à jour directes sur TV.',
+      checkedAt,
+    };
+  }
+
+  let remote: RemoteAppUpdateInfo | null = null;
+  let lastError = '';
+
+  // 1. Try local/published Xalam Pro backend endpoint
+  try {
+    const query = `/api/app-update/check?repo=${encodeURIComponent(safeRepo)}${
+      options?.force ? '&force=1' : ''
+    }`;
+    const resp = await fetch(query, { signal: AbortSignal.timeout(9000) });
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      remote?: RemoteAppUpdateInfo;
+      error?: string;
+    };
+    if (resp.ok && data.ok && data.remote) {
+      remote = data.remote;
+    } else if (data?.error) {
+      lastError = data.error;
+    }
+  } catch {
+    // Offline standalone Capacitor APK without remote server — fall back to direct GitHub API
+  }
+
+  // 2. Standalone Capacitor APK fallback: query GitHub public API directly
+  if (!remote && !lastError) {
+    try {
+      const ghResp = await fetch(`https://api.github.com/repos/${safeRepo}/releases/latest`, {
+        signal: AbortSignal.timeout(9000),
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (ghResp.ok) {
+        const releaseJson = (await ghResp.json()) as GithubReleaseApiResponse;
+        let manifest: XalamUpdateManifestJson | null = null;
+        const manifestAsset = releaseJson.assets?.find((a) =>
+          /^xalam-update\.json$/i.test(a.name || '')
+        );
+        if (
+          manifestAsset?.browser_download_url &&
+          isSafeGithubApkUrl(manifestAsset.browser_download_url)
+        ) {
+          try {
+            const mResp = await fetch(manifestAsset.browser_download_url, {
+              signal: AbortSignal.timeout(6000),
+            });
+            if (mResp.ok) manifest = (await mResp.json()) as XalamUpdateManifestJson;
+          } catch {
+            // Optional manifest
+          }
+        }
+        remote = parseGithubReleasePayload(safeRepo, releaseJson, manifest);
+        if (!remote) {
+          lastError = 'Aucun fichier Xalam-Pro-FireTV.apk trouvé dans la release GitHub.';
+        }
+      } else if (ghResp.status === 404) {
+        lastError =
+          'Aucune release GitHub trouvée pour ce dépôt. Publiez d’abord sur GitHub et attendez le build vert.';
+      } else {
+        lastError = `GitHub a répondu avec le code ${ghResp.status}.`;
+      }
+    } catch {
+      lastError = 'Connexion impossible à GitHub. Vérifiez la connexion Internet de la TV.';
+    }
+  }
+
+  if (!remote) {
+    return {
+      status: 'error',
+      installed,
+      message: lastError || 'Impossible de vérifier les mises à jour GitHub.',
+      checkedAt,
+    };
+  }
+
+  const hasUpdate = isRemoteVersionNewer(installed, remote);
+  return {
+    status: hasUpdate ? 'update_available' : 'up_to_date',
+    installed,
+    remote,
+    message: hasUpdate
+      ? `Nouvelle version v${remote.versionName} disponible sur GitHub.`
+      : `Votre TV est à jour (v${installed.versionName}).`,
+    checkedAt,
+  };
 }
 
 export function launchNativeExoPlayer(params: {

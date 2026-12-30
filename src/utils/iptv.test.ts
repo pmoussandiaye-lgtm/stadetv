@@ -747,6 +747,52 @@ test('Channel deduplication collapses French quality/prefix/backup duplicates wh
   assert.equal(deduped.some((c) => c.id === 'bfm-biz'), true);
   assert.equal(deduped.some((c) => c.id === 'eur-fr'), true);
   assert.equal(deduped.some((c) => c.id === 'eur-pt'), true);
+
+  // IPTV-Org @SD/@HD tvgId & cross-country International duplicates collapse cleanly
+  const iptvOrgInput: SportsChannel[] = [
+    { ...mk('2m-sd', '2M Monde (360p)', 'Maroc', 'HD', 'https://srv/2m-sd.m3u8', 'iptv-org-fra'), tvgId: '2MMonde.ma@SD' },
+    { ...mk('2m-hd', '2M Monde HD (540p)', 'Maroc', '1080p', 'https://srv/2m-hd.m3u8', 'iptv-org-fra'), tvgId: '2MMonde.ma@HD' },
+    { ...mk('2m-p1', '2M Monde +1 (1080p)', 'Maroc', '1080p', 'https://srv/2m-p1.m3u8', 'iptv-org-fra'), tvgId: '2MMonde.ma@Plus1' },
+    { ...mk('golazo-builtin', 'CBS Sports Golazo Network', 'États-Unis', '1080p', 'https://official/golazo.m3u8', 'builtin'), tvgId: 'CBSSportsGolazoNetwork.us' },
+    { ...mk('golazo-int', 'CBS Sports Golazo Network (720p)', 'International', '720p', 'https://mirror/golazo.m3u8', 'iptv-org-sports'), tvgId: 'CBSSportsGolazoNetwork.us@SD' },
+  ];
+  const dedupedIptvOrg = deduplicateChannels(iptvOrgInput);
+  assert.equal(dedupedIptvOrg.length, 3);
+  assert.equal(dedupedIptvOrg.some((c) => c.id === '2m-hd'), true);
+  assert.equal(dedupedIptvOrg.some((c) => c.id === '2m-sd'), false);
+  assert.equal(dedupedIptvOrg.some((c) => c.id === '2m-p1'), true);
+  assert.equal(dedupedIptvOrg.some((c) => c.id === 'golazo-builtin'), true);
+  assert.equal(dedupedIptvOrg.some((c) => c.id === 'golazo-int'), false);
+
+  // Spacing variants (TV5 Monde Info vs TV5Monde Info) and Pluto TV tags collapse cleanly,
+  // while distinct "+" channels (EbS vs EbS+) stay separate.
+  const spacingInput: SportsChannel[] = [
+    mk('tv5-a', 'TV5 Monde Info', 'France', '1080p', 'https://srv/tv5a.m3u8', 'builtin'),
+    mk('tv5-b', 'TV5Monde Info', 'France', '720p', 'https://srv/tv5b.m3u8', 'iptv-org-fra'),
+    mk('cw-a', 'Ciné Western France', 'France', '1080p', 'https://srv/cwa.m3u8', 'builtin'),
+    mk('cw-b', 'Cine Western by Pluto TV', 'France', '720p', 'https://srv/cwb.m3u8', 'iptv-org-fra'),
+    mk('ebs-1', 'EbS', 'Belgique', '1080p', 'https://srv/ebs1.m3u8', 'iptv-org-fra'),
+    mk('ebs-2', 'EbS+', 'Belgique', '1080p', 'https://srv/ebs2.m3u8', 'iptv-org-fra'),
+  ];
+  const dedupedSpacing = deduplicateChannels(spacingInput);
+  assert.equal(dedupedSpacing.length, 4);
+  assert.equal(dedupedSpacing.some((c) => c.id === 'tv5-a'), true);
+  assert.equal(dedupedSpacing.some((c) => c.id === 'cw-a'), true);
+  assert.equal(dedupedSpacing.some((c) => c.id === 'ebs-1'), true);
+  assert.equal(dedupedSpacing.some((c) => c.id === 'ebs-2'), true);
+
+  // Authoritative ISO country from tvg-id prevents RTS 1 (CH) landing in Sénégal or Canal+ SK landing in France
+  const isoM3u = `#EXTM3U
+#EXTINF:-1 tvg-id="RTS1.ch@SD" group-title="General",RTS 1 (Switzerland)
+https://example.com/rts1-ch.m3u8
+#EXTINF:-1 tvg-id="CanalPlusSport2.sk@SD" group-title="Sports",Canal+ Sport 2 SK
+https://example.com/canal-sk.m3u8
+#EXTINF:-1 tvg-id="5Gold.il@SD" group-title="Sports",5Gold (1080p)
+https://example.com/5gold.m3u8`;
+  const isoParsed = parseM3uPlaylist(isoM3u, { sourceId: 'iptv-org-test', sourceName: 'Test' });
+  assert.equal(isoParsed.find((c) => c.name.includes('RTS 1'))?.country, 'Suisse');
+  assert.equal(isoParsed.find((c) => c.name.includes('Canal+ Sport 2'))?.country, 'Slovaquie');
+  assert.equal(isoParsed.find((c) => c.name.includes('5Gold'))?.country, 'Israël');
 });
 
 test('Live TV search filters accent-insensitively across catalog and parseXtreamUrlCredentials extracts host/user/pass', () => {
@@ -860,8 +906,18 @@ test('Live TV search filters accent-insensitively across catalog and parseXtream
   assert.equal(parseXtreamUrlCredentials('not a url'), null);
 });
 
-
-
-
-
-
+test('iptv-org regional feed tags (@FR, @France) override parent TLD while @SD/@HD stay ignored', () => {
+  assert.deepEqual(
+    classifyCountry('Cine 666 by Pluto TV', undefined, undefined, 'Cine666byPlutoTV.de@FR'),
+    { country: 'France', code: 'FR' }
+  );
+  assert.deepEqual(
+    classifyCountry('Pluto TV Action', undefined, undefined, 'PlutoTVAction.us@France'),
+    { country: 'France', code: 'FR' }
+  );
+  // @SD must NEVER resolve to Sudan (SD) — must fall back to .ch (Switzerland)
+  assert.deepEqual(
+    classifyCountry('RTS 1', undefined, undefined, 'RTS1.ch@SD'),
+    { country: 'Suisse', code: 'CH' }
+  );
+});

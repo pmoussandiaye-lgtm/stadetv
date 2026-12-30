@@ -108,9 +108,9 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const didInitialFocusRef = useRef(false);
 
-  // Use provider bouquets when present (Xtream / M3U) in category mode, otherwise TV categories
-  const useProviderGroups = allGroups.length > 0;
-  const secondaryModeLabel = useProviderGroups ? 'Bouquets' : 'Catég.';
+  // Always keep clean Pays + Catégories navigation instead of messy raw provider M3U group-title bouquets
+  const useProviderGroups = false;
+  const secondaryModeLabel = 'Catég.';
 
   const countryCountMap = useMemo(() => {
     const map = new Map<string, { code: string; count: number }>();
@@ -548,7 +548,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                         </div>
 
                         <p className="text-[11px] text-[#8E929B] truncate mt-0.5">
-                          {liveProg ? liveProg.title : `${ch.groupTitle || ch.category} · ${countryLabel}`}
+                          {liveProg ? liveProg.title : `${ch.category} · ${countryLabel}`}
                         </p>
                       </div>
 
@@ -620,7 +620,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
             ) : (
               activeChannel && (
                 <span className="hidden md:inline text-[11px] text-[#9699A0] truncate">
-                  · {activeChannel.groupTitle || activeChannel.category} · {activeChannel.country} ·{' '}
+                  · {activeChannel.category} · {activeChannel.country} ·{' '}
                   <span className="font-mono-num">{activeChannel.quality}</span>
                 </span>
               )

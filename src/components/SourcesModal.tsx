@@ -35,8 +35,9 @@ interface SourcesPanelProps {
 type SourceTab = 'm3u-url' | 'm3u-paste' | 'xtream' | 'iptv-org' | 'branding';
 
 const IPTV_ORG_CATEGORY_PACKS: Array<{ key: string; label: string; category?: Exclude<TvCategory, 'Tous'> }> = [
-  { key: 'religious', label: 'Islamique & Religion', category: 'Islamique' },
   { key: 'sports', label: 'Sport Mondial', category: 'Sport' },
+  { key: 'fra', label: 'Francophone (GitHub)' },
+  { key: 'religious', label: 'Islamique & Religion', category: 'Islamique' },
   { key: 'news', label: 'Actualités', category: 'Actualités' },
   { key: 'movies', label: 'Cinéma & Séries', category: 'Cinéma & Séries' },
   { key: 'documentary', label: 'Documentaires', category: 'Documentaires' },
@@ -259,7 +260,8 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({
         sourceName: `IPTV-Org · ${pack.label}`,
         sportsOnly: false,
         defaultCategory: pack.category,
-        maxChannels: 80,
+        defaultCountry: pack.key === 'sn' ? { country: 'Sénégal', code: 'SN' } : undefined,
+        maxChannels: 600,
       });
 
       if (parsed.length === 0) {

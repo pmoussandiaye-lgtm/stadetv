@@ -38,6 +38,7 @@ import { getCurrentProgramForChannel, getNextProgramForChannel, loadXtreamEpg, p
 import {
   buildXtreamSeriesEpisodeUrl,
   computeBackNavigationAction,
+  deduplicateChannels,
   extractChannelCountries,
   extractChannelGroups,
   filterChannelsForTv,
@@ -51,6 +52,7 @@ import {
   selectCatalogVod,
   type TvBrowseMode,
 } from './utils/iptvFeatures';
+import { parseM3uPlaylist } from './utils/m3uParser';
 import { connectXtreamAccount, isNativeApp, xtreamRequest } from './utils/xtreamImport';
 import { auth, signInWithGoogle, signOutUser } from './firebase';
 import {
@@ -74,9 +76,19 @@ import { OfflineIndicator } from './components/PWAControls';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import {
   computeTvDpadTransition,
+  detectTvDevice,
+  isTvSelectKey,
+  resolveTvKeyDirection,
   type DpadDirection,
   type TvZone,
 } from './utils/tvNavigation';
+import {
+  focusInitialDialogElement,
+  getFocusableElements,
+  getTopmostDialog,
+  moveSpatialFocusInContainer,
+  shouldAllowSpatialArrow,
+} from './utils/tvSpatialFocus';
 import {
   WATERMARK_STORAGE_KEY,
   normalizeWatermarkConfig,
@@ -109,6 +121,9 @@ import {
   type ActivePlayingMediaContext,
 } from './components/CastStudioModal';
 import { TvCastPlayerOverlay } from './components/TvCastPlayerOverlay';
+import { AppUpdateModal } from './components/AppUpdateModal';
+import { checkForGithubAppUpdate, getInstalledAppVersion } from './utils/nativeAndroidBridge';
+import type { AppUpdateCheckResult } from './utils/appUpdater';
 
 const STORAGE_KEYS = {
   CUSTOM_CHANNELS: 'stadetv_custom_channels_v2',
@@ -127,6 +142,7 @@ const STORAGE_KEYS = {
   XTREAM_VOD_MOVIES: 'stadetv_xtream_vod_movies_v1',
   XTREAM_VOD_SERIES: 'stadetv_xtream_vod_series_v1',
   BROWSE_MODE: 'stadetv_browse_mode_v1',
+  GITHUB_IPTV_ORG: 'stadetv_github_iptv_org_v3',
 };
 
 type XtreamCredsMap = Record<string, { serverUrl: string; username: string; password: string }>;
@@ -134,6 +150,7 @@ type XtreamCredsMap = Record<string, { serverUrl: string; username: string; pass
 declare global {
   interface Window {
     __STADETV_HANDLE_BACK__?: () => boolean;
+    __XALAM_DPAD__?: (key: string) => boolean;
   }
 }
 
@@ -270,6 +287,8 @@ export default function App() {
   const [section, setSection] = useState<AppSection>('live');
   const [sourcesModalOpen, setSourcesModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [appUpdateResult, setAppUpdateResult] = useState<AppUpdateCheckResult | null>(null);
+  const [appUpdateModalOpen, setAppUpdateModalOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('player');
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const cast = useXalamCast();
@@ -297,6 +316,9 @@ export default function App() {
 
   const [customChannels, setCustomChannels] = useState<SportsChannel[]>(() =>
     readStorage(STORAGE_KEYS.CUSTOM_CHANNELS, [])
+  );
+  const [githubIptvChannels, setGithubIptvChannels] = useState<SportsChannel[]>(() =>
+    readStorage<SportsChannel[]>(STORAGE_KEYS.GITHUB_IPTV_ORG, [])
   );
   const [builtinStatuses, setBuiltinStatuses] = useState<
     Record<string, { status: SportsChannel['status']; latencyMs?: number }>
@@ -372,19 +394,56 @@ export default function App() {
     [xtreamSources, activeXtreamSourceId]
   );
 
-  const unfilteredCatalogChannels = useMemo<SportsChannel[]>(() => {
+  const mergedFreeCatalogChannels = useMemo<SportsChannel[]>(() => {
     const base = WORLD_FREE_SPORTS_CHANNELS.map((ch) => {
       const override = builtinStatuses[ch.id];
       return override ? { ...ch, status: override.status, latencyMs: override.latencyMs } : ch;
     });
+    return deduplicateChannels([...base, ...githubIptvChannels]);
+  }, [builtinStatuses, githubIptvChannels]);
+
+  const unfilteredCatalogChannels = useMemo<SportsChannel[]>(() => {
     return selectCatalogChannels(
-      base,
+      mergedFreeCatalogChannels,
       customChannels,
       sources,
       catalogMode,
       activeXtreamSourceId
     );
-  }, [customChannels, builtinStatuses, sources, catalogMode, activeXtreamSourceId]);
+  }, [mergedFreeCatalogChannels, customChannels, sources, catalogMode, activeXtreamSourceId]);
+
+  // Auto-sync official GitHub IPTV-Org playlists (Sénégal, Sport, Francophone) and deduplicate
+  useEffect(() => {
+    let active = true;
+    fetch('/api/iptv-org-bundle')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { packs?: Array<{ key: string; label: string; content: string }> } | null) => {
+        if (!active || !data || !Array.isArray(data.packs)) return;
+        const parsedAll: SportsChannel[] = [];
+        for (const pack of data.packs) {
+          const parsed = parseM3uPlaylist(pack.content || '', {
+            sourceId: `iptv-org-${pack.key}`,
+            sourceName: pack.label,
+            sportsOnly: false,
+            defaultCategory: pack.key === 'sports' ? 'Sport' : undefined,
+            defaultCountry: pack.key === 'sn' ? { country: 'Sénégal', code: 'SN' } : undefined,
+            maxChannels: 600,
+          });
+          parsedAll.push(...parsed);
+        }
+        const deduped = deduplicateChannels(parsedAll);
+        if (deduped.length > 0) {
+          setGithubIptvChannels(deduped);
+          writeStorage(STORAGE_KEYS.GITHUB_IPTV_ORG, deduped);
+        }
+      })
+      .catch(() => {
+        // Offline or GitHub unavailable: keep cached channels
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const allChannels = useMemo<SportsChannel[]>(() => {
     const visible = filterHiddenChannels(unfilteredCatalogChannels, proSettings);
@@ -691,6 +750,36 @@ export default function App() {
     }
   }, [proSettings]);
 
+  // Silent background check for a newer GitHub APK release (once per session when enabled)
+  const autoUpdateCheckedRef = useRef(false);
+  useEffect(() => {
+    if (autoUpdateCheckedRef.current || !proSettings.autoCheckUpdates) return;
+    const installed = getInstalledAppVersion();
+    const targetRepo = (proSettings.githubUpdateRepo || installed.githubRepo || '').trim();
+    if (!targetRepo) return;
+    autoUpdateCheckedRef.current = true;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      checkForGithubAppUpdate(targetRepo)
+        .then((res) => {
+          if (cancelled) return;
+          setAppUpdateResult(res);
+          if (res.status === 'update_available' && res.remote) {
+            setAppUpdateModalOpen(true);
+          }
+        })
+        .catch(() => {
+          // Silent background failure
+        });
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [proSettings.autoCheckUpdates, proSettings.githubUpdateRepo]);
+
   const filteredChannels = useMemo(
     () =>
       filterChannelsForTv(allChannels, {
@@ -698,7 +787,7 @@ export default function App() {
         selectedCountry,
         selectedCategory,
         selectedGroup,
-        hasProviderGroups: allGroups.length > 0,
+        hasProviderGroups: false,
         searchQuery: liveSearchQuery,
       }),
     [
@@ -846,7 +935,14 @@ export default function App() {
       showWelcomeScreen,
       hasZapDigits: Boolean(zapDigits),
       isFullscreen: Boolean(document.fullscreenElement),
-      hasOpenModal: sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open || castModalOpen || watchOpen,
+      hasOpenModal:
+        sourcesModalOpen ||
+        settingsModalOpen ||
+        accountModalOpen ||
+        parentalModal.open ||
+        castModalOpen ||
+        watchOpen ||
+        appUpdateModalOpen,
       hasActiveReplay: Boolean(activeReplay),
       section,
     });
@@ -860,6 +956,7 @@ export default function App() {
         document.exitFullscreen().catch(() => {});
         return true;
       case 'close_modal':
+        if (appUpdateModalOpen) setAppUpdateModalOpen(false);
         if (sourcesModalOpen) setSourcesModalOpen(false);
         if (settingsModalOpen) setSettingsModalOpen(false);
         if (accountModalOpen) setAccountModalOpen(false);
@@ -892,6 +989,7 @@ export default function App() {
     parentalModal.open,
     castModalOpen,
     watchOpen,
+    appUpdateModalOpen,
     activeReplay,
     section,
   ]);
@@ -903,16 +1001,215 @@ export default function App() {
     };
   }, [handleBackNavigation]);
 
+  // Keep Fire TV / Android TV focus inside any open [role="dialog"] modal and restore focus on close
+  const lastTopDialogRef = useRef<HTMLElement | null>(null);
+  const focusBeforeDialogRef = useRef<HTMLElement | null>(null);
+  const backgroundShellRef = useRef<HTMLDivElement | null>(null);
+  const isTvCastOverlayOpen = Boolean(
+    cast.role === 'tv' &&
+      cast.activeMedia &&
+      cast.activeMedia.id !== dismissedCastMediaId
+  );
+  const isAnyModalOpen = Boolean(
+    settingsModalOpen ||
+      castModalOpen ||
+      watchOpen ||
+      sourcesModalOpen ||
+      accountModalOpen ||
+      parentalModal.open ||
+      isTvCastOverlayOpen
+  );
+
+  // Lock background shell with HTML `inert` whenever a modal is open so Smart TV / Fire TV WebView
+  // spatial focus can NEVER escape or touch controls behind Cast TV, Ensemble, or Paramètres.
+  useEffect(() => {
+    const el = backgroundShellRef.current;
+    if (!el) return;
+    (el as HTMLElement & { inert: boolean }).inert = isAnyModalOpen;
+  }, [isAnyModalOpen, showWelcomeScreen]);
+
+  // Native Fire TV / Android TV APK D-pad bridge (MainActivity.java -> window.__XALAM_DPAD__)
+  useEffect(() => {
+    window.__XALAM_DPAD__ = (key: string) => {
+      const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (key === 'Select') {
+        if (activeEl && activeEl !== document.body) {
+          activeEl.click();
+          if (activeEl instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit'].includes(activeEl.type)) {
+            activeEl.focus();
+          }
+          return true;
+        }
+        const topDialog = getTopmostDialog();
+        if (topDialog) {
+          const focused = focusInitialDialogElement(topDialog);
+          focused?.click();
+          return Boolean(focused);
+        }
+        return false;
+      }
+
+      if (
+        (key === 'ArrowLeft' || key === 'ArrowRight') &&
+        activeEl instanceof HTMLInputElement &&
+        !shouldAllowSpatialArrow(activeEl, key)
+      ) {
+        try {
+          const cur = activeEl.selectionStart ?? activeEl.value.length;
+          const next = Math.max(0, Math.min(activeEl.value.length, cur + (key === 'ArrowRight' ? 1 : -1)));
+          activeEl.setSelectionRange(next, next);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      const target: EventTarget = activeEl || window;
+      const evt = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      target.dispatchEvent(evt);
+      return evt.defaultPrevented;
+    };
+    return () => {
+      delete window.__XALAM_DPAD__;
+    };
+  }, []);
+
+  useEffect(() => {
+    const syncDialogFocus = () => {
+      const topDialog = getTopmostDialog();
+      if (topDialog) {
+        if (lastTopDialogRef.current !== topDialog) {
+          if (
+            !lastTopDialogRef.current &&
+            document.activeElement instanceof HTMLElement &&
+            document.activeElement !== document.body &&
+            !topDialog.contains(document.activeElement)
+          ) {
+            focusBeforeDialogRef.current = document.activeElement;
+          }
+          lastTopDialogRef.current = topDialog;
+          window.requestAnimationFrame(() => {
+            const currentTop = getTopmostDialog();
+            if (currentTop && (!document.activeElement || !currentTop.contains(document.activeElement))) {
+              focusInitialDialogElement(currentTop);
+            }
+          });
+        } else if (
+          !document.activeElement ||
+          document.activeElement === document.body ||
+          !topDialog.contains(document.activeElement)
+        ) {
+          window.requestAnimationFrame(() => {
+            const currentTop = getTopmostDialog();
+            if (currentTop && (!document.activeElement || !currentTop.contains(document.activeElement))) {
+              focusInitialDialogElement(currentTop);
+            }
+          });
+        }
+      } else if (lastTopDialogRef.current) {
+        lastTopDialogRef.current = null;
+        const prev = focusBeforeDialogRef.current;
+        focusBeforeDialogRef.current = null;
+        if (prev && prev.isConnected) {
+          window.requestAnimationFrame(() => {
+            prev.focus({ preventScroll: true });
+          });
+        }
+      }
+    };
+
+    syncDialogFocus();
+    const observer = new MutationObserver(() => {
+      syncDialogFocus();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [
+    castModalOpen,
+    watchOpen,
+    settingsModalOpen,
+    sourcesModalOpen,
+    accountModalOpen,
+    parentalModal.open,
+    cast.role,
+    cast.activeMedia?.id,
+    dismissedCastMediaId,
+  ]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isTyping = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+      const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
       if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
         if (isTyping && e.key !== 'Escape') return;
         const handled = handleBackNavigation();
         if (handled) {
           e.preventDefault();
+        }
+        return;
+      }
+
+      // Fire TV / Android TV / Smart TV remote center OK key ("Select" / OK / keyCode 23 / 66) + Enter on checkboxes
+      const isTvSelect = isTvSelectKey(e.key, e.keyCode);
+      if (
+        (isTvSelect || e.key === 'Enter') &&
+        activeEl instanceof HTMLInputElement &&
+        activeEl.type === 'checkbox'
+      ) {
+        e.preventDefault();
+        activeEl.click();
+        return;
+      }
+      if (isTvSelect && activeEl && activeEl !== document.body && !isTyping) {
+        e.preventDefault();
+        activeEl.click();
+        return;
+      }
+
+      const topDialog = getTopmostDialog();
+
+      // Trap Tab key inside the topmost open dialog
+      if (e.key === 'Tab' && topDialog) {
+        const focusables = getFocusableElements(topDialog);
+        if (focusables.length > 0) {
+          const currentIdx = activeEl ? focusables.indexOf(activeEl) : -1;
+          e.preventDefault();
+          const nextIdx =
+            currentIdx === -1
+              ? 0
+              : (currentIdx + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length;
+          focusables[nextIdx].focus({ preventScroll: true });
+          focusables[nextIdx].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        return;
+      }
+
+      const arrowDir = resolveTvKeyDirection(e.key, e.keyCode);
+      const normalizedArrowKey = arrowDir
+        ? (`Arrow${arrowDir[0].toUpperCase()}${arrowDir.slice(1)}` as string)
+        : e.key;
+
+      // 1. Any open modal ([role="dialog"]): full spatial D-pad navigation trapped inside modal
+      if (arrowDir && topDialog) {
+        if (shouldAllowSpatialArrow(activeEl, normalizedArrowKey)) {
+          e.preventDefault();
+          moveSpatialFocusInContainer(topDialog, arrowDir);
+        }
+        return;
+      }
+
+      // 2. WelcomeScreen or non-live TV views: deterministic 2D spatial D-pad navigation
+      if (
+        arrowDir &&
+        tvMode &&
+        !document.fullscreenElement &&
+        (showWelcomeScreen || section !== 'live')
+      ) {
+        if (shouldAllowSpatialArrow(activeEl, normalizedArrowKey)) {
+          e.preventDefault();
+          moveSpatialFocusInContainer(document.body, arrowDir);
         }
         return;
       }
@@ -946,28 +1243,12 @@ export default function App() {
         return;
       }
 
-      if (e.key === 'Select') {
-        const activeEl = document.activeElement;
-        if (activeEl instanceof HTMLElement) {
-          e.preventDefault();
-          activeEl.click();
-        }
-        return;
-      }
-
       if (
         tvMode &&
         section === 'live' &&
         !document.fullscreenElement &&
-        (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+        arrowDir
       ) {
-        const dirMap: Record<string, DpadDirection> = {
-          ArrowUp: 'up',
-          ArrowDown: 'down',
-          ArrowLeft: 'left',
-          ArrowRight: 'right',
-        };
-        const dir = dirMap[e.key];
         const counts = {
           nav: document.querySelectorAll('[data-tv-zone="nav"]').length,
           mode: document.querySelectorAll('[data-tv-zone="mode"]').length,
@@ -977,7 +1258,6 @@ export default function App() {
         };
         if (counts.nav + counts.mode + counts.groups + counts.channels + counts.player > 0) {
           e.preventDefault();
-          const activeEl = document.activeElement as HTMLElement | null;
           const currentZone = activeEl?.dataset?.tvZone as TvZone | undefined;
           const currentIndex = Number(activeEl?.dataset?.tvIndex ?? '0');
           const activeFilteredIdx = Math.max(
@@ -992,7 +1272,7 @@ export default function App() {
           const nextTarget = currentZone
             ? computeTvDpadTransition(
                 { zone: currentZone, index: Number.isFinite(currentIndex) ? currentIndex : 0 },
-                dir,
+                arrowDir,
                 counts,
                 activeFilteredIdx,
                 Number.isFinite(activeGroupIdx) ? activeGroupIdx : 0
@@ -1036,6 +1316,8 @@ export default function App() {
     accountModalOpen,
     settingsModalOpen,
     parentalModal.open,
+    castModalOpen,
+    watchOpen,
     zapDigits,
     zapChannel,
     commitNumericZap,
@@ -1584,11 +1866,18 @@ export default function App() {
     return null;
   }, [activeChannel, activeReplay, castCurrentTimeSnapshot, replayResume]);
 
-  const handleOpenCastFromPlayer = useCallback((currentTime: number) => {
-    setCastCurrentTimeSnapshot(currentTime);
-    setCastModalInitialTab('phone');
-    setCastModalOpen(true);
-  }, []);
+  const handleOpenCastFromPlayer = useCallback(
+    (currentTime: number) => {
+      setCastCurrentTimeSnapshot(currentTime);
+      const isTvBrowser =
+        typeof navigator !== 'undefined' && detectTvDevice(navigator.userAgent);
+      setCastModalInitialTab(
+        cast.role === 'phone' ? 'phone' : isTvBrowser ? 'tv' : 'phone'
+      );
+      setCastModalOpen(true);
+    },
+    [cast.role]
+  );
 
   const settingsModalNode = settingsModalOpen ? (
     <SettingsModal
@@ -1609,9 +1898,19 @@ export default function App() {
       onOpenAccount={() => setAccountModalOpen(true)}
       onExportBackup={handleExportBackup}
       onImportBackup={handleImportBackup}
+      appUpdateResult={appUpdateResult}
+      onAppUpdateResult={setAppUpdateResult}
       onClose={() => setSettingsModalOpen(false)}
     />
   ) : null;
+
+  const appUpdateModalNode =
+    appUpdateModalOpen && appUpdateResult?.status === 'update_available' && appUpdateResult.remote ? (
+      <AppUpdateModal
+        updateInfo={appUpdateResult}
+        onClose={() => setAppUpdateModalOpen(false)}
+      />
+    ) : null;
 
   const castModalNode = castModalOpen ? (
     <CastStudioModal
@@ -1670,55 +1969,60 @@ export default function App() {
   if (showWelcomeScreen) {
     return (
       <>
-        <OfflineIndicator />
-        <WelcomeScreen
-          builtinChannelCount={WORLD_FREE_SPORTS_CHANNELS.length}
-          builtinVodCount={FREE_VOD_MOVIES.length + FREE_VOD_SERIES.length}
-          xtreamSources={xtreamSources}
-          xtreamChannelCounts={xtreamChannelCounts}
-          refreshableSourceIds={refreshableSourceIds}
-          refreshingSourceId={refreshingSourceId}
-          autoLaunchMode={autoLaunchMode}
-          themeMode={themeMode}
-          promoShowcase={promoShowcase}
-          onOpenPromoSettings={() => {
-            setSettingsInitialTab('promos');
-            setSettingsModalOpen(true);
-          }}
-          onOpenSettings={() => {
-            setSettingsInitialTab('player');
-            setSettingsModalOpen(true);
-          }}
-          onOpenCast={() => {
-            setCastModalInitialTab(cast.role === 'phone' ? 'phone' : 'tv');
-            setCastModalOpen(true);
-          }}
-          onOpenWatch={openWatchTogether}
-          castActive={cast.role !== 'idle' && cast.connectionStatus === 'connected'}
-          castRoomCode={cast.roomCode}
-          onCycleTheme={cycleThemeMode}
-          onEnterAppCatalog={handleEnterAppCatalog}
-          onEnterSavedXtreamOnly={handleEnterSavedXtreamOnly}
-          onRefreshXtreamSource={handleRefreshXtreamSource}
-          onForgetLocalXtreamCreds={handleForgetLocalXtreamCreds}
-          onConnectXtreamOnly={handleConnectXtreamOnly}
-        />
+        <div ref={backgroundShellRef}>
+          <OfflineIndicator />
+          <WelcomeScreen
+            builtinChannelCount={mergedFreeCatalogChannels.length}
+            builtinVodCount={FREE_VOD_MOVIES.length + FREE_VOD_SERIES.length}
+            xtreamSources={xtreamSources}
+            xtreamChannelCounts={xtreamChannelCounts}
+            refreshableSourceIds={refreshableSourceIds}
+            refreshingSourceId={refreshingSourceId}
+            autoLaunchMode={autoLaunchMode}
+            themeMode={themeMode}
+            promoShowcase={promoShowcase}
+            onOpenPromoSettings={() => {
+              setSettingsInitialTab('promos');
+              setSettingsModalOpen(true);
+            }}
+            onOpenSettings={() => {
+              setSettingsInitialTab('player');
+              setSettingsModalOpen(true);
+            }}
+            onOpenCast={() => {
+              setCastModalInitialTab(cast.role === 'phone' ? 'phone' : 'tv');
+              setCastModalOpen(true);
+            }}
+            onOpenWatch={openWatchTogether}
+            castActive={cast.role !== 'idle' && cast.connectionStatus === 'connected'}
+            castRoomCode={cast.roomCode}
+            onCycleTheme={cycleThemeMode}
+            onEnterAppCatalog={handleEnterAppCatalog}
+            onEnterSavedXtreamOnly={handleEnterSavedXtreamOnly}
+            onRefreshXtreamSource={handleRefreshXtreamSource}
+            onForgetLocalXtreamCreds={handleForgetLocalXtreamCreds}
+            onConnectXtreamOnly={handleConnectXtreamOnly}
+          />
+        </div>
         {settingsModalNode}
         {castModalNode}
         {tvCastOverlayNode}
         {watchTogetherNode}
+        {appUpdateModalNode}
       </>
     );
   }
 
   return (
-    <div
-      className={
-        section === 'live'
-          ? 'h-screen overflow-hidden flex flex-col bg-[#08090B] text-[#F3F2EE]'
-          : 'min-h-screen flex flex-col bg-[#08090B] text-[#F3F2EE]'
-      }
-    >
+    <>
+      <div
+        ref={backgroundShellRef}
+        className={
+          section === 'live'
+            ? 'h-screen overflow-hidden flex flex-col bg-[#08090B] text-[#F3F2EE]'
+            : 'min-h-screen flex flex-col bg-[#08090B] text-[#F3F2EE]'
+        }
+      >
       <OfflineIndicator />
 
       <header className="h-[52px] shrink-0 sticky top-0 z-30 border-b border-[#22252A] bg-[#0B0D10] text-[#F3F2EE]">
@@ -2069,6 +2373,7 @@ export default function App() {
         )}
       </main>
       )}
+      </div>
 
       {sourcesModalOpen && (
         <div
@@ -2120,6 +2425,7 @@ export default function App() {
       {castModalNode}
       {tvCastOverlayNode}
       {watchTogetherNode}
+      {appUpdateModalNode}
 
       {accountModalOpen && (
         <AccountModal
@@ -2136,6 +2442,6 @@ export default function App() {
           onClose={() => setAccountModalOpen(false)}
         />
       )}
-    </div>
+    </>
   );
 }

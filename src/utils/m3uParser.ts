@@ -89,14 +89,222 @@ export function classifySport(text: string): Exclude<SportCategory, 'Tous'> {
   return 'Multisports';
 }
 
-export function classifyCountry(text: string, tvgCountry?: string): { country: string; code: string } {
-  const probe = `${tvgCountry ?? ''} ${text}`;
+const ISO_COUNTRY_FR: Record<string, string> = {
+  SN: 'Sénégal',
+  CI: 'Côte d’Ivoire',
+  CM: 'Cameroun',
+  MA: 'Maroc',
+  TN: 'Tunisie',
+  DZ: 'Algérie',
+  BF: 'Burkina Faso',
+  ML: 'Mali',
+  GN: 'Guinée',
+  GA: 'Gabon',
+  TG: 'Togo',
+  BJ: 'Bénin',
+  CD: 'RD Congo',
+  CG: 'Congo',
+  NG: 'Nigeria',
+  NE: 'Niger',
+  TD: 'Tchad',
+  MR: 'Mauritanie',
+  MG: 'Madagascar',
+  MU: 'Maurice',
+  RE: 'France',
+  GP: 'France',
+  MQ: 'France',
+  GF: 'France',
+  PF: 'France',
+  NC: 'France',
+  HT: 'Haïti',
+  ZA: 'Afrique du Sud',
+  KE: 'Kenya',
+  GH: 'Ghana',
+  EG: 'Égypte',
+  FR: 'France',
+  BE: 'Belgique',
+  CH: 'Suisse',
+  CA: 'Canada',
+  LU: 'Luxembourg',
+  MC: 'Monaco',
+  US: 'États-Unis',
+  GB: 'Royaume-Uni',
+  UK: 'Royaume-Uni',
+  IE: 'Irlande',
+  ES: 'Espagne',
+  DE: 'Allemagne',
+  IT: 'Italie',
+  NL: 'Pays-Bas',
+  PT: 'Portugal',
+  DK: 'Danemark',
+  SE: 'Suède',
+  NO: 'Norvège',
+  FI: 'Finlande',
+  AT: 'Autriche',
+  PL: 'Pologne',
+  RO: 'Roumanie',
+  GR: 'Grèce',
+  BG: 'Bulgarie',
+  CZ: 'Tchéquie',
+  SK: 'Slovaquie',
+  HU: 'Hongrie',
+  HR: 'Croatie',
+  RS: 'Serbie',
+  UA: 'Ukraine',
+  RU: 'Russie',
+  AL: 'Albanie',
+  AU: 'Australie',
+  NZ: 'Nouvelle-Zélande',
+  BR: 'Brésil',
+  AR: 'Argentine',
+  MX: 'Mexique',
+  PE: 'Pérou',
+  CL: 'Chili',
+  CO: 'Colombie',
+  EC: 'Équateur',
+  VE: 'Venezuela',
+  UY: 'Uruguay',
+  SA: 'Arabie Saoudite',
+  QA: 'Qatar',
+  AE: 'Émirats Arabes Unis',
+  BH: 'Bahreïn',
+  KW: 'Koweït',
+  OM: 'Oman',
+  JO: 'Jordanie',
+  LB: 'Liban',
+  IQ: 'Irak',
+  IR: 'Iran',
+  IL: 'Israël',
+  PK: 'Pakistan',
+  IN: 'Inde',
+  TR: 'Turquie',
+  JP: 'Japon',
+  KR: 'Corée du Sud',
+  CN: 'Chine',
+  TW: 'Taïwan',
+  HK: 'Hong Kong',
+  ID: 'Indonésie',
+  MY: 'Malaisie',
+  PH: 'Philippines',
+  TH: 'Thaïlande',
+  VN: 'Viêt Nam',
+};
+
+let frRegionDisplayNames: Intl.DisplayNames | null = null;
+try {
+  if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+    frRegionDisplayNames = new Intl.DisplayNames(['fr'], { type: 'region' });
+  }
+} catch {
+  frRegionDisplayNames = null;
+}
+
+function resolveIsoCountry(rawCode: string): { country: string; code: string } | null {
+  const upper = rawCode.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(upper)) return null;
+  const normalizedCode = upper === 'UK' ? 'GB' : upper;
+  if (ISO_COUNTRY_FR[upper]) {
+    return { country: ISO_COUNTRY_FR[upper], code: normalizedCode };
+  }
+  try {
+    const label = frRegionDisplayNames?.of(normalizedCode);
+    if (label && label !== normalizedCode) {
+      return { country: label, code: normalizedCode };
+    }
+  } catch {
+    // Unknown ISO code
+  }
+  return null;
+}
+
+const TVG_FEED_COUNTRY_ALIASES: Record<string, string> = {
+  france: 'FR',
+  germany: 'DE',
+  italy: 'IT',
+  spain: 'ES',
+  canada: 'CA',
+  unitedstates: 'US',
+  unitedkingdom: 'GB',
+  switzerland: 'CH',
+  belgium: 'BE',
+  senegal: 'SN',
+  morocco: 'MA',
+  algeria: 'DZ',
+  tunisia: 'TN',
+  argentina: 'AR',
+  argentinahd: 'AR',
+  poland: 'PL',
+  colombia: 'CO',
+  bulgaria: 'BG',
+  czechia: 'CZ',
+  hungary: 'HU',
+  portugal: 'PT',
+  romania: 'RO',
+  russia: 'RU',
+  rossiya: 'RU',
+  turkiye: 'TR',
+  turkey: 'TR',
+  mexico: 'MX',
+  brazil: 'BR',
+  australia: 'AU',
+  guatemala: 'GT',
+  nicaragua: 'NI',
+  panama: 'PA',
+  costarica: 'CR',
+};
+
+const NON_COUNTRY_FEED_TAGS = new Set(['SD', 'HD', 'FHD', 'UHD', '4K', 'FAST']);
+
+export function classifyCountry(
+  text: string,
+  tvgCountry?: string,
+  fallback?: { country: string; code: string },
+  tvgId?: string
+): { country: string; code: string } {
+  // 1. Authoritative tvg-country attribute (first ISO code when semicolon-separated)
+  if (tvgCountry) {
+    const firstCode = tvgCountry.split(/[;,\s]+/)[0] || '';
+    const resolved = resolveIsoCountry(firstCode);
+    if (resolved) return resolved;
+  }
+
+  // 2. Authoritative iptv-org tvg-id regional feed (@FR, @France) & TLD (.ch, .sk, .il)
+  if (tvgId) {
+    const trimmedId = tvgId.trim();
+    const atIndex = trimmedId.indexOf('@');
+    if (atIndex !== -1) {
+      const feedTag = trimmedId.slice(atIndex + 1).trim();
+      const feedUpper = feedTag.toUpperCase();
+      if (!NON_COUNTRY_FEED_TAGS.has(feedUpper)) {
+        if (/^[A-Z]{2}$/.test(feedUpper)) {
+          const resolvedFeed = resolveIsoCountry(feedUpper);
+          if (resolvedFeed) return resolvedFeed;
+        }
+        const aliasCode = TVG_FEED_COUNTRY_ALIASES[feedTag.toLowerCase()];
+        if (aliasCode) {
+          const resolvedAlias = resolveIsoCountry(aliasCode);
+          if (resolvedAlias) return resolvedAlias;
+        }
+      }
+    }
+
+    const cleanId = trimmedId.replace(/@.*$/, '').trim();
+    const tldMatch = cleanId.match(/\.([a-z]{2})$/i);
+    if (tldMatch) {
+      const resolved = resolveIsoCountry(tldMatch[1]);
+      if (resolved) return resolved;
+    }
+  }
+
+  // 3. Heuristic keyword fallback for playlists without ISO country metadata
+  const cleanedText = text.replace(/@[a-z0-9_-]+/gi, ' ');
+  const probe = `${tvgCountry ?? ''} ${cleanedText}`;
   for (const item of COUNTRY_PATTERNS) {
     if (item.pattern.test(probe)) {
       return { country: item.country, code: item.code };
     }
   }
-  return { country: 'International', code: 'INT' };
+  return fallback ?? { country: 'International', code: 'INT' };
 }
 
 export function pickBackdropKey(
@@ -148,6 +356,7 @@ export interface ParseM3uOptions {
   sourceName: string;
   sportsOnly?: boolean;
   defaultCategory?: Exclude<TvCategory, 'Tous'>;
+  defaultCountry?: { country: string; code: string };
   maxChannels?: number;
 }
 
@@ -201,7 +410,12 @@ export function parseM3uPlaylist(content: string, options: ParseM3uOptions): Spo
       ? 'Sport'
       : classifyTvCategory(combinedText, options.defaultCategory);
     const sport = category === 'Sport' ? classifySport(combinedText) : undefined;
-    const { country, code } = classifyCountry(combinedText, meta.attrs['tvg-country']);
+    const { country, code } = classifyCountry(
+      combinedText,
+      meta.attrs['tvg-country'],
+      options.defaultCountry,
+      meta.attrs['tvg-id']
+    );
     const catchupDaysRaw = Number(meta.attrs['catchup-days'] || meta.attrs['tvg-rec'] || '0');
     const catchupDays = Number.isFinite(catchupDaysRaw) && catchupDaysRaw > 0 ? Math.min(catchupDaysRaw, 14) : 0;
 

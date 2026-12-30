@@ -1,22 +1,21 @@
-# Installer Xalam Pro sur Amazon Fire TV (APK automatique via GitHub)
+# Installer et mettre à jour Xalam Pro sur Amazon Fire TV / Android TV (via GitHub)
 
-Ce projet inclut la configuration **Capacitor Android TV / Fire TV** (`capacitor.config.json`, `scripts/configure-firetv-android.mjs`, `public/tv-banner.png`) et un workflow **GitHub Actions** (`.github/workflows/build-firetv-apk.yml`) qui compile automatiquement un fichier `.apk` prêt à installer.
+Ce projet inclut la configuration **Capacitor Android TV / Fire TV** (`capacitor.config.json`, `scripts/configure-firetv-android.mjs`) et le workflow **GitHub Actions** (`.github/workflows/build-firetv-apk.yml`) qui compile un APK Release signé avec une **clé persistante** et un **numéro de version incrémental**, permettant de mettre à jour directement sur la TV **sans jamais désinstaller**.
 
 ## Étape 1 — Synchroniser avec GitHub
-1. Cliquez sur le bouton **GitHub** dans AI Studio pour envoyer le projet vers votre dépôt GitHub.
-2. Dès que le code arrive sur la branche `main`, GitHub lance automatiquement le workflow **Build Fire TV & Android APK**.
+1. Envoyez le projet sur votre dépôt GitHub (`main`).
+2. GitHub Actions compile automatiquement `Xalam-Pro-FireTV.apk` et publie le manifeste `xalam-update.json` sur la Release `latest`.
 
-### Conseil important pour M3U / Xtream / Proxy de flux
-Pour que le serveur proxy (`/api/proxy`, import M3U et Xtream Codes) fonctionne également dans l’APK sur votre Fire TV :
-- Publiez d’abord l’application dans AI Studio pour obtenir son URL publique (`https://...`).
-- Dans GitHub : ouvrez l’onglet **Actions → Build Fire TV & Android APK → Run workflow**, collez votre URL publique dans le champ **`server_url`** (ou créez une variable de dépôt `STADETV_SERVER_URL` dans *Settings → Secrets and variables → Actions → Variables*), puis lancez le build.
+## Étape 2 — Première installation sur Fire TV
+1. Sur votre Fire TV, activez **Paramètres → Ma Fire TV → Options pour les développeurs → Installer des applications inconnues** pour **Downloader** et pour **Xalam Pro**.
+2. Dans **Downloader**, saisissez :
+   `https://github.com/<votre-utilisateur>/<votre-depot>/releases/latest/download/Xalam-Pro-FireTV.apk`
+3. Installez l’APK. *(Si une ancienne version signée avec une ancienne clé était déjà présente, supprimez-la une seule et dernière fois avant cette installation.)*
 
-## Étape 2 — Télécharger l’APK
-1. Sur GitHub, ouvrez l’onglet **Actions** et cliquez sur la dernière exécution verte de **Build Fire TV & Android APK**.
-2. En bas de la page, dans **Artifacts**, téléchargez **StadeTV-Pro-FireTV-APK** et extrayez `StadeTV-Pro-FireTV.apk`.
+## Étape 3 — Mises à jour directes sur la TV (sans désinstaller)
+À chaque fois que vous partagez une nouvelle version sur GitHub :
+1. Attendez ~3 minutes que le workflow GitHub Actions passe au vert.
+2. Ouvrez **Xalam Pro** sur la TV : la mise à jour est détectée automatiquement (ou via **Paramètres → APK · DVR & Matériel → Vérifier les mises à jour**).
+3. Cliquez sur **Télécharger & Mettre à jour** avec la télécommande : Xalam Pro télécharge l’APK signé depuis GitHub, vérifie son empreinte SHA-256 et lance la mise à jour Android TV par-dessus la version existante en conservant tous vos codes Xtream, favoris et réglages.
 
-## Étape 3 — Installer sur Amazon Fire TV
-1. Sur la Fire TV, ouvrez **Paramètres → Ma Fire TV → Options pour les développeurs** *(si le menu n’apparaît pas, cliquez 7 fois sur le nom de votre appareil dans « À propos »)*.
-2. Activez **Installer des applications inconnues** pour l’application **Downloader** (gratuite sur l’Appstore Amazon) ou **Send Files to TV**.
-3. Transférez `StadeTV-Pro-FireTV.apk` sur la Fire TV et sélectionnez **Installer**.
-4. **Xalam Pro** apparaît directement dans vos applications Fire TV avec sa bannière dédiée, la lecture vidéo automatique, l’écran maintenu allumé et le mode TV activé automatiquement.
+> **Optionnel (recommandé pour un archivage permanent de la clé)** : vous pouvez également enregistrer votre propre certificat dans les Secrets GitHub (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). Sans secrets, le workflow réutilise automatiquement le même keystore persistant entre tous les builds (cache + sauvegarde 90 jours renouvelée à chaque build).

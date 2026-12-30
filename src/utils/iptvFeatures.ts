@@ -147,23 +147,26 @@ export function buildChannelDedupeKey(name: string, country?: string): string {
   clean = clean
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(
-      /\(\s*(?:4k|uhd|fhd|full\s*hd|hd|sd|lq|hq|hevc|h\.?265|h\.?264|1080p|720p|576p|480p|fr|vf|vostfr|french|francais|backup|bkp|alt|secours|live|direct|geo-?blocked|not\s*24\/7|pluto\s*tv|rakuten\s*tv)[^)]*\)/gi,
+      /\(\s*(?:4k|uhd|fhd|full\s*hd|hd|sd|lq|hq|hevc|h\.?265|h\.?264|1080[pi]|720p|576p|540p|480p|360p|240p|fr|vf|vostfr|french|francais|backup|bkp|alt|secours|live|direct|geo-?blocked|not\s*24\/7|pluto\s*tv|rakuten\s*tv|france|senegal|suisse|belgique|canada|maroc)[^)]*\)/gi,
       ' '
     );
 
-  // Remove standalone quality, codec, and mirror/backup tokens (preserving channel numbers like France 2, beIN 1)
+  // Remove standalone quality, codec, platform, and mirror/backup tokens (preserving channel numbers like France 2, beIN 1)
   clean = clean
+    .replace(/\b(?:by|x)\s+(?:pluto|rakuten)\s*tv\b/gi, ' ')
     .replace(/\b(?:backup|bkp|secours|mirror|server|srv|alt|flux)\s*#?\d*\b/gi, ' ')
     .replace(
-      /\b(?:4k|uhd|fhd|full\s*hd|hd|sd|lq|hq|hevc|h\.?265|h\.?264|1080p|720p|576p|480p|50fps|60fps|raw|vip|officiel|official|pluto\s*tv|rakuten\s*tv)\b/gi,
+      /\b(?:4k|uhd|fhd|full\s*hd|hd|sd|lq|hq|hevc|h\.?265|h\.?264|1080[pi]|720p|576p|540p|480p|360p|240p|50fps|60fps|raw|vip|officiel|official|pluto\s*tv|rakuten\s*tv)\b/gi,
       ' '
     );
 
   const normalizedCountry = stripDiacritics(normalizeCountryLabel(country)).toLowerCase();
 
-  // Strip redundant trailing country/language suffixes (never stripping the start like "France 2")
+  // Strip redundant trailing country/language suffixes matching the channel's own country
   if (normalizedCountry === 'france') {
     clean = clean.replace(/\s+\b(?:francais|french|fr|france)\b$/i, '');
+  } else if (normalizedCountry === 'senegal') {
+    clean = clean.replace(/\s+\b(?:senegal|sn)\b$/i, '');
   } else {
     clean = clean.replace(/\s+\b(?:live|direct)\b$/i, '');
   }
@@ -178,12 +181,25 @@ export function buildChannelDedupeKey(name: string, country?: string): string {
   return `${clean}::${normalizedCountry}`;
 }
 
+export function normalizeTvgIdForDedupe(tvgId?: string): string {
+  const raw = (tvgId || '').trim().toLowerCase();
+  if (!raw) return '';
+  // Strip iptv-org quality/feed suffixes (e.g. "2MMonde.ma@SD", "LEquipe.fr@HD")
+  // while keeping distinct time-shift feeds like "@Plus1" separate.
+  return raw
+    .replace(/@(?:sd|hd|fhd|uhd|4k|hq|lq|alt\d*|backup\d*|live|direct)$/i, '')
+    .trim();
+}
+
 function scoreChannelCandidate(ch: SportsChannel): number {
   let score = QUALITY_RANK[ch.quality] ?? 10;
   const lowerName = ch.name.toLowerCase();
+  const lowerDesc = (ch.description || '').toLowerCase();
   if (!/\b(backup|bkp|secours|low|sd|lq)\b/.test(lowerName)) score += 100;
+  if (!/geo-?blocked/.test(lowerName) && !/geo-?blocked/.test(lowerDesc)) score += 25;
   if (ch.sourceId === 'builtin' && ch.status !== 'offline') score += 50;
   if (ch.status === 'verified') score += 15;
+  if (ch.country && ch.country !== 'International') score += 8;
   if (ch.tvgId) score += 5;
   if (ch.logoUrl) score += 3;
   return score;
@@ -192,30 +208,67 @@ function scoreChannelCandidate(ch: SportsChannel): number {
 export function deduplicateChannels(channels: SportsChannel[]): SportsChannel[] {
   const result: SportsChannel[] = [];
   const urlToIndex = new Map<string, number>();
+  const tvgToIndex = new Map<string, number>();
   const keyToIndex = new Map<string, number>();
+  const compactKeyToIndex = new Map<string, number>();
+  const baseNameToIndex = new Map<string, number>();
+
+  const registerIndices = (
+    idx: number,
+    normUrl: string,
+    normTvg: string,
+    dedupeKey: string,
+    compactKey: string,
+    compactBase: string
+  ) => {
+    if (normUrl) urlToIndex.set(normUrl, idx);
+    if (normTvg) tvgToIndex.set(normTvg, idx);
+    if (dedupeKey) keyToIndex.set(dedupeKey, idx);
+    if (compactKey) compactKeyToIndex.set(compactKey, idx);
+    if (compactBase) baseNameToIndex.set(compactBase, idx);
+  };
 
   for (const ch of channels) {
     const normUrl = normalizeStreamUrlForDedupe(ch.streamUrl);
+    const normTvg = normalizeTvgIdForDedupe(ch.tvgId);
     const dedupeKey = buildChannelDedupeKey(ch.name, ch.country);
+    const sepIdx = dedupeKey.indexOf('::');
+    const baseName = sepIdx > 0 ? dedupeKey.slice(0, sepIdx) : '';
+    const normCountry = sepIdx > 0 ? dedupeKey.slice(sepIdx + 2) : 'international';
+    // Compact name removes internal spaces (so "TV5 Monde Info" == "TV5Monde Info") while preserving "+"
+    const compactBase = baseName.replace(/\s+/g, '');
+    const compactKey = compactBase ? `${compactBase}::${normCountry}` : '';
 
-    const existingUrlIdx = normUrl ? urlToIndex.get(normUrl) : undefined;
-    const existingKeyIdx = dedupeKey ? keyToIndex.get(dedupeKey) : undefined;
-    const matchIdx = existingUrlIdx !== undefined ? existingUrlIdx : existingKeyIdx;
+    let matchIdx: number | undefined =
+      (normUrl ? urlToIndex.get(normUrl) : undefined) ??
+      (normTvg ? tvgToIndex.get(normTvg) : undefined) ??
+      (dedupeKey ? keyToIndex.get(dedupeKey) : undefined) ??
+      (compactKey ? compactKeyToIndex.get(compactKey) : undefined);
+
+    // Cross-playlist dedupe: if one list lacks a country tag ("International") while another
+    // identifies the exact same channel name with a specific country, collapse them together.
+    if (matchIdx === undefined && compactBase) {
+      const candidateIdx = baseNameToIndex.get(compactBase);
+      if (candidateIdx !== undefined) {
+        const incumbentCountry = stripDiacritics(normalizeCountryLabel(result[candidateIdx].country)).toLowerCase();
+        if (normCountry === 'international' || incumbentCountry === 'international') {
+          matchIdx = candidateIdx;
+        }
+      }
+    }
 
     if (matchIdx === undefined) {
       const nextIdx = result.length;
       result.push(ch);
-      if (normUrl) urlToIndex.set(normUrl, nextIdx);
-      if (dedupeKey) keyToIndex.set(dedupeKey, nextIdx);
+      registerIndices(nextIdx, normUrl, normTvg, dedupeKey, compactKey, compactBase);
       continue;
     }
 
     const incumbent = result[matchIdx];
     if (scoreChannelCandidate(ch) > scoreChannelCandidate(incumbent)) {
       result[matchIdx] = ch;
-      if (normUrl) urlToIndex.set(normUrl, matchIdx);
-      if (dedupeKey) keyToIndex.set(dedupeKey, matchIdx);
     }
+    registerIndices(matchIdx, normUrl, normTvg, dedupeKey, compactKey, compactBase);
   }
 
   return result;

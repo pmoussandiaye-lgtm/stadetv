@@ -9,6 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { isPrivateOrReservedIp, validateExternalHttpUrl } from './src/utils/urlSecurity.ts';
+import {
+  isSafeGithubApkUrl,
+  normalizeGithubRepoInput,
+  parseGithubReleasePayload,
+  type GithubReleaseApiResponse,
+  type RemoteAppUpdateInfo,
+  type XalamUpdateManifestJson,
+} from './src/utils/appUpdater.ts';
 import { registerWatchRooms } from './src/server/watchRooms.ts';
 import type { LiveMatchScore, SportCategory } from './src/types/iptv.ts';
 
@@ -397,6 +405,8 @@ async function startServer() {
   // 3. One-click import of free public worldwide channels by category or country from IPTV-Org (GitHub)
   const IPTV_ORG_CATALOGS: Record<string, { url: string; label: string }> = {
     sports: { url: 'https://iptv-org.github.io/iptv/categories/sports.m3u', label: 'IPTV-Org Sport (Mondial)' },
+    fra: { url: 'https://iptv-org.github.io/iptv/languages/fra.m3u', label: 'IPTV-Org Francophone (GitHub)' },
+    religious: { url: 'https://iptv-org.github.io/iptv/categories/religious.m3u', label: 'IPTV-Org Religion' },
     news: { url: 'https://iptv-org.github.io/iptv/categories/news.m3u', label: 'IPTV-Org Actualités' },
     movies: { url: 'https://iptv-org.github.io/iptv/categories/movies.m3u', label: 'IPTV-Org Cinéma & Séries' },
     documentary: { url: 'https://iptv-org.github.io/iptv/categories/documentary.m3u', label: 'IPTV-Org Documentaires' },
@@ -424,6 +434,57 @@ async function startServer() {
     tr: { url: 'https://iptv-org.github.io/iptv/countries/tr.m3u', label: 'IPTV-Org Turquie' },
     kr: { url: 'https://iptv-org.github.io/iptv/countries/kr.m3u', label: 'IPTV-Org Corée du Sud' },
   };
+
+  let iptvOrgBundleCache: {
+    expiresAt: number;
+    cachedAt: string;
+    packs: Array<{ key: string; label: string; content: string }>;
+  } | null = null;
+
+  app.get('/api/iptv-org-bundle', async (_req, res) => {
+    const now = Date.now();
+    if (iptvOrgBundleCache && iptvOrgBundleCache.expiresAt > now) {
+      return res.json({
+        packs: iptvOrgBundleCache.packs,
+        cachedAt: iptvOrgBundleCache.cachedAt,
+      });
+    }
+
+    const keys: string[] = ['sn', 'sports', 'fra'];
+    const results = await Promise.all(
+      keys.map(async (key): Promise<{ key: string; label: string; content: string } | null> => {
+        const entry = IPTV_ORG_CATALOGS[key];
+        try {
+          const upstream = await fetch(entry.url, {
+            signal: AbortSignal.timeout(10000),
+            headers: { 'User-Agent': 'StadeTVPro/1.0' },
+          });
+          if (!upstream.ok) return null;
+          const content = await readTextWithLimit(upstream, MAX_M3U_BYTES);
+          return { key, label: entry.label, content };
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    const packs = results.filter(
+      (item): item is { key: string; label: string; content: string } => item !== null && item.content.length > 0
+    );
+
+    if (packs.length === 0) {
+      return res.status(502).json({ error: 'Listes IPTV-Org GitHub temporairement indisponibles.' });
+    }
+
+    const cachedAt = new Date().toISOString();
+    iptvOrgBundleCache = {
+      expiresAt: now + 30 * 60 * 1000,
+      cachedAt,
+      packs,
+    };
+
+    res.json({ packs, cachedAt });
+  });
 
   app.get('/api/iptv-org-sports', async (req, res) => {
     const rawCat = typeof req.query.category === 'string' ? req.query.category.toLowerCase() : 'sports';
@@ -746,6 +807,113 @@ async function startServer() {
       });
     } catch {
       res.status(502).json({ error: 'Scores momentanement indisponibles.' });
+    }
+  });
+
+  // 5b. GitHub Releases OTA update check (strict GitHub-only allowlist, 2 min cache)
+  const appUpdateCache = new Map<
+    string,
+    { expiresAt: number; payload: { ok: true; remote: RemoteAppUpdateInfo; checkedAt: string } }
+  >();
+
+  app.get('/api/app-update/check', async (req, res) => {
+    const rawRepo = typeof req.query.repo === 'string' ? req.query.repo : '';
+    const safeRepo = normalizeGithubRepoInput(rawRepo);
+    if (!safeRepo) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Dépôt GitHub invalide. Utilisez le format utilisateur/depot (ex. monpseudo/xalam-pro).',
+      });
+    }
+
+    const forceRefresh = req.query.force === '1';
+    const cached = appUpdateCache.get(safeRepo);
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+      return res.json(cached.payload);
+    }
+
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'XalamPro-TV-Updater/2.0',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    const ghToken = process.env.GITHUB_TOKEN?.trim();
+    if (ghToken) {
+      headers.Authorization = `Bearer ${ghToken}`;
+    }
+
+    try {
+      const releaseResp = await fetch(
+        `https://api.github.com/repos/${safeRepo}/releases/latest`,
+        {
+          signal: AbortSignal.timeout(8000),
+          headers,
+        }
+      );
+
+      if (releaseResp.status === 404) {
+        return res.status(404).json({
+          ok: false,
+          error:
+            'Aucune release APK publiée pour ce dépôt GitHub. Vérifiez le nom du dépôt et que le workflow GitHub Actions s’est terminé avec succès.',
+        });
+      }
+      if (!releaseResp.ok) {
+        return res.status(502).json({
+          ok: false,
+          error: `GitHub a répondu avec le statut HTTP ${releaseResp.status}. Réessayez dans quelques instants.`,
+        });
+      }
+
+      const releaseData = (await releaseResp.json()) as GithubReleaseApiResponse;
+
+      // Try to read companion xalam-update.json asset if present
+      let manifestData: XalamUpdateManifestJson | null = null;
+      const manifestAsset = Array.isArray(releaseData.assets)
+        ? releaseData.assets.find((a) => /^xalam-update\.json$/i.test(a.name || ''))
+        : undefined;
+      if (
+        manifestAsset?.browser_download_url &&
+        isSafeGithubApkUrl(manifestAsset.browser_download_url)
+      ) {
+        try {
+          const manifestResp = await fetch(manifestAsset.browser_download_url, {
+            signal: AbortSignal.timeout(6000),
+            headers: {
+              Accept: 'application/json',
+              'User-Agent': 'XalamPro-TV-Updater/2.0',
+            },
+          });
+          if (manifestResp.ok) {
+            manifestData = (await manifestResp.json()) as XalamUpdateManifestJson;
+          }
+        } catch {
+          // Optional manifest failed — fall back to GitHub release asset metadata
+        }
+      }
+
+      const remote = parseGithubReleasePayload(safeRepo, releaseData, manifestData);
+      if (!remote) {
+        return res.status(404).json({
+          ok: false,
+          error:
+            'Aucun fichier APK (Xalam-Pro-FireTV.apk) trouvé dans la dernière release GitHub.',
+        });
+      }
+
+      const payload = {
+        ok: true as const,
+        remote,
+        checkedAt: new Date().toISOString(),
+      };
+      if (appUpdateCache.size > 100) appUpdateCache.clear();
+      appUpdateCache.set(safeRepo, { expiresAt: Date.now() + 2 * 60 * 1000, payload });
+      return res.json(payload);
+    } catch {
+      return res.status(502).json({
+        ok: false,
+        error: 'Impossible de joindre GitHub pour vérifier les mises à jour.',
+      });
     }
   });
 

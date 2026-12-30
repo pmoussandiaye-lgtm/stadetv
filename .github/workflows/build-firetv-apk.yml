@@ -18,10 +18,25 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
 
     steps:
       - name: Récupérer le dépôt
         uses: actions/checkout@v4
+
+      - name: Calculer la version incrémentale Xalam Pro (OTA Fire TV)
+        run: |
+          VERSION_CODE=$(( $(date +%s) / 60 ))
+          VERSION_NAME="2.${GITHUB_RUN_NUMBER}.0"
+          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "XALAM_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "XALAM_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "XALAM_BUILD_DATE=${BUILD_DATE}" >> "$GITHUB_ENV"
+          echo "VITE_APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "VITE_APP_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "VITE_APK_BUILD_DATE=${BUILD_DATE}" >> "$GITHUB_ENV"
+          echo "VITE_GITHUB_REPO=${GITHUB_REPOSITORY}" >> "$GITHUB_ENV"
+          echo "✓ Version APK calculée : v${VERSION_NAME} (versionCode ${VERSION_CODE})"
 
       - name: Configurer Node.js 22
         uses: actions/setup-node@v4
@@ -48,15 +63,17 @@ jobs:
           fi
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
 
-      # Clé Release persistante (soit via Secrets GitHub, soit générée et mise en cache pour mettre à jour Fire TV sans désinstaller)
-      - name: Restaurer le keystore Release Xalam Pro
+      # Clé Release persistante (Secrets > Cache 7j > Artifact 90j du run précédent > création unique)
+      # Garantit la MÊME signature sur chaque build pour mettre à jour sur Fire TV SANS désinstaller !
+      - name: Restaurer le keystore Release depuis le cache
         uses: actions/cache@v4
         with:
           path: ~/.android/xalam-release.keystore
           key: xalam-release-signing-key-v1
 
-      - name: Préparer la clé de signature Release
+      - name: Préparer la clé de signature Release persistante
         env:
+          GH_TOKEN: ${{ github.token }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -71,18 +88,43 @@ jobs:
             echo "KEY_PASS=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
             echo "SIGNING_MODE=secret-release" >> "$GITHUB_ENV"
           else
+            # Si le cache 7j a expiré, récupérer le keystore depuis l'artifact 90j du dernier run réussi
+            if [ ! -f ~/.android/xalam-release.keystore ]; then
+              PREV_RUN_ID=$(gh run list --workflow="build-firetv-apk.yml" --status=success --limit=10 --json databaseId --jq '.[].databaseId' 2>/dev/null | head -n 5 || true)
+              for RUN_ID in $PREV_RUN_ID; do
+                if gh run download "$RUN_ID" -n xalam-signing-keystore -D ~/.android/restored-ks 2>/dev/null; then
+                  if [ -f ~/.android/restored-ks/xalam-release.keystore ]; then
+                    cp ~/.android/restored-ks/xalam-release.keystore ~/.android/xalam-release.keystore
+                    echo "✓ Keystore Release restauré depuis le run précédent #${RUN_ID} (signature identique conservée)."
+                    break
+                  fi
+                fi
+              done
+              rm -rf ~/.android/restored-ks
+            fi
+
             if [ ! -f ~/.android/xalam-release.keystore ]; then
               keytool -genkeypair -keystore ~/.android/xalam-release.keystore \
                 -storepass xalampro2026 -keypass xalampro2026 \
                 -alias xalamrelease -keyalg RSA -keysize 2048 -validity 10950 \
                 -dname "CN=Xalam Pro,OU=Broadcast,O=Xalam,C=SN"
+              echo "✓ Nouveau keystore Release persistant créé (sera réutilisé sur tous les prochains builds)."
             fi
+
             echo "KEYSTORE_PATH=$HOME/.android/xalam-release.keystore" >> "$GITHUB_ENV"
             echo "KEYSTORE_PASS=xalampro2026" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=xalamrelease" >> "$GITHUB_ENV"
             echo "KEY_PASS=xalampro2026" >> "$GITHUB_ENV"
-            echo "SIGNING_MODE=cached-release" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=persistent-auto-release" >> "$GITHUB_ENV"
           fi
+
+      - name: Sauvegarder le keystore persistant (90 jours, renouvelé à chaque build)
+        if: env.SIGNING_MODE == 'persistent-auto-release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: xalam-signing-keystore
+          path: ~/.android/xalam-release.keystore
+          retention-days: 90
 
       - name: Installer les dépendances
         run: npm install --legacy-peer-deps
@@ -121,42 +163,70 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs ../release-apk/Xalam-Pro-FireTV.apk
           rm -f ../release-apk/xalam-aligned.apk
           cp ../release-apk/Xalam-Pro-FireTV.apk ../release-apk/StadeTV-Pro-FireTV.apk
+
+          APK_SHA256=$(sha256sum ../release-apk/Xalam-Pro-FireTV.apk | awk '{print $1}')
+          APK_SIZE=$(stat -c%s ../release-apk/Xalam-Pro-FireTV.apk)
+          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Xalam-Pro-FireTV.apk"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest"
+          COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null | tr '\n\r"' ' ' | cut -c1-180 || echo "Mise à jour Xalam Pro")
+
+          cat > ../release-apk/xalam-update.json <<EOF
+          {
+            "appId": "com.stadetv.pro",
+            "versionCode": ${XALAM_VERSION_CODE},
+            "versionName": "${XALAM_VERSION_NAME}",
+            "sha256": "${APK_SHA256}",
+            "fileSizeBytes": ${APK_SIZE},
+            "apkUrl": "${DIRECT_URL}",
+            "releaseUrl": "${RELEASE_URL}",
+            "publishedAt": "${XALAM_BUILD_DATE}",
+            "notes": "${COMMIT_MSG}"
+          }
+          EOF
+
+          echo "APK_SHA256=${APK_SHA256}" >> "$GITHUB_ENV"
+          cat ../release-apk/xalam-update.json
           ls -lh ../release-apk/
 
       - name: Publier l’APK Release téléchargeable
         uses: actions/upload-artifact@v4
         with:
           name: Xalam-Pro-FireTV-Release-APK
-          path: release-apk/Xalam-Pro-FireTV.apk
+          path: |
+            release-apk/Xalam-Pro-FireTV.apk
+            release-apk/xalam-update.json
           retention-days: 30
 
-      - name: Publier l’APK en lien direct permanent (GitHub Release)
+      - name: Publier l’APK et le manifeste OTA en lien direct permanent (GitHub Release)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          RELEASE_TITLE="Xalam Pro v${XALAM_VERSION_NAME} — Fire TV & Android Release APK"
+          RELEASE_NOTES="Version v${XALAM_VERSION_NAME} (code ${XALAM_VERSION_CODE}) — Mise à jour directe sur Fire TV / Android TV sans désinstaller. SHA-256 : ${APK_SHA256}"
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest release-apk/Xalam-Pro-FireTV.apk release-apk/StadeTV-Pro-FireTV.apk --clobber
-            gh release edit latest --title "Xalam Pro — Fire TV & Android Release APK"
+            gh release upload latest release-apk/Xalam-Pro-FireTV.apk release-apk/StadeTV-Pro-FireTV.apk release-apk/xalam-update.json --clobber
+            gh release edit latest --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES"
           else
-            gh release create latest release-apk/Xalam-Pro-FireTV.apk release-apk/StadeTV-Pro-FireTV.apk \
+            gh release create latest release-apk/Xalam-Pro-FireTV.apk release-apk/StadeTV-Pro-FireTV.apk release-apk/xalam-update.json \
               --latest \
-              --title "Xalam Pro — Fire TV & Android Release APK" \
-              --notes "APK Release signé (v2/v3) avec logo Xalam Pro transparent et bannière Fire TV. Téléchargement direct pour Downloader (Amazon Fire TV) et Android."
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES"
           fi
 
-      - name: Résumé d’installation Fire TV
+      - name: Résumé d’installation & mise à jour OTA Fire TV
         run: |
           DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Xalam-Pro-FireTV.apk"
           {
-            echo "### Xalam Pro — APK Release Fire TV & Android prêt"
+            echo "### Xalam Pro v${XALAM_VERSION_NAME} (code ${XALAM_VERSION_CODE}) — Prêt pour mise à jour TV en direct"
             echo ""
             echo "**Mode de signature :** \`${SIGNING_MODE}\`"
+            echo "**SHA-256 APK :** \`${APK_SHA256}\`"
+            echo "**Lien direct permanent :** \`${DIRECT_URL}\`"
             echo ""
-            echo "**Lien direct pour Downloader (Fire TV) :**"
-            echo "\`${DIRECT_URL}\`"
+            echo "#### Mise à jour automatique sur la TV (sans désinstaller)"
+            echo "1. Ouvrez **Xalam Pro** sur votre Fire TV / Android TV : la mise à jour est détectée automatiquement dès qu'un build GitHub se termine."
+            echo "2. Ou ouvrez **Paramètres → APK · DVR & Matériel → Vérifier les mises à jour** et cliquez sur **Télécharger & Mettre à jour**."
+            echo "3. Vos chaînes, codes Xtream et favoris sont conservés."
             echo ""
-            echo "1. Sur votre **Fire TV**, activez **Paramètres → Ma Fire TV → Options pour les développeurs → Installer des applications inconnues** pour **Downloader**."
-            echo "2. Ouvrez **Downloader**, saisissez le lien direct ci-dessus, puis cliquez sur **Installer**."
-            echo ""
-            echo "> Optionnel : pour utiliser votre propre certificat Release privé, ajoutez les secrets GitHub \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\` et \`ANDROID_KEY_PASSWORD\`."
+            echo "> Note : si votre TV avait une ancienne version compilée avant ce changement de clé, supprimez-la **une seule dernière fois** avant d'installer cette version. Toutes les suivantes se mettront à jour directement sur la TV."
           } >> "$GITHUB_STEP_SUMMARY"

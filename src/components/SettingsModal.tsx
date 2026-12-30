@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BellRing,
   Check,
@@ -17,6 +17,7 @@ import {
   Palette,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
@@ -49,13 +50,26 @@ import {
   type XalamBackupPayload,
 } from '../utils/proSettings';
 import {
+  checkForGithubAppUpdate,
   deleteNativeDvrRecording,
   formatDvrBytes,
+  getInstalledAppVersion,
+  getNativeApkUpdateStatus,
   getNativeCapabilities,
+  installDownloadedNativeApk,
   listNativeDvrRecordings,
+  openNativeInstallPermissionSettings,
   playNativeDvrRecording,
+  startNativeApkUpdate,
   type NativeDvrRecordingItem,
 } from '../utils/nativeAndroidBridge';
+import {
+  formatApkSizeMb,
+  isSafeGithubApkUrl,
+  normalizeGithubRepoInput,
+  type AppUpdateCheckResult,
+  type NativeApkUpdateStatus,
+} from '../utils/appUpdater';
 import {
   DEFAULT_PROMO_SHOWCASE,
   PROMO_ACCENT_SWATCHES,
@@ -86,6 +100,8 @@ interface SettingsModalProps {
   onOpenAccount: () => void;
   onExportBackup: () => XalamBackupPayload;
   onImportBackup: (payload: XalamBackupPayload) => void;
+  appUpdateResult?: AppUpdateCheckResult | null;
+  onAppUpdateResult?: (res: AppUpdateCheckResult) => void;
   onClose: () => void;
 }
 
@@ -107,16 +123,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenAccount,
   onExportBackup,
   onImportBackup,
+  appUpdateResult = null,
+  onAppUpdateResult,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [nativeCaps] = useState(() => getNativeCapabilities());
+  const [installedVer] = useState(() => getInstalledAppVersion());
   const [recordings, setRecordings] = useState<NativeDvrRecordingItem[]>([]);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [localUpdateResult, setLocalUpdateResult] = useState<AppUpdateCheckResult | null>(
+    appUpdateResult
+  );
+  const [apkInstallState, setApkInstallState] = useState<NativeApkUpdateStatus>({
+    state: 'idle',
+    progress: 0,
+    bytesDownloaded: 0,
+    totalBytes: 0,
+  });
 
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (appUpdateResult) setLocalUpdateResult(appUpdateResult);
+  }, [appUpdateResult]);
+
+  useEffect(() => {
+    if (
+      !nativeCaps.inAppUpdater ||
+      (apkInstallState.state !== 'downloading' && apkInstallState.state !== 'verifying')
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const next = getNativeApkUpdateStatus();
+      if (next) setApkInstallState(next);
+    }, 450);
+    return () => window.clearInterval(timer);
+  }, [nativeCaps.inAppUpdater, apkInstallState.state]);
+
+  const effectiveGithubRepo = settings.githubUpdateRepo || installedVer.githubRepo || '';
+
+  const handleCheckGithubUpdates = async () => {
+    const normalized = normalizeGithubRepoInput(effectiveGithubRepo);
+    if (!normalized) {
+      setLocalUpdateResult({
+        status: 'error',
+        installed: installedVer,
+        message: 'Format invalide : indiquez utilisateur/depot (ex. monpseudo/xalam-pro).',
+        checkedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    if (normalized !== settings.githubUpdateRepo) {
+      onChangeSettings({ ...settings, githubUpdateRepo: normalized });
+    }
+    setCheckingUpdate(true);
+    try {
+      const result = await checkForGithubAppUpdate(normalized, { force: true });
+      setLocalUpdateResult(result);
+      onAppUpdateResult?.(result);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleLaunchApkUpdate = () => {
+    const remote = localUpdateResult?.remote;
+    if (!remote || !isSafeGithubApkUrl(remote.apkUrl)) return;
+    if (nativeCaps.inAppUpdater) {
+      const next = startNativeApkUpdate({
+        apkUrl: remote.apkUrl,
+        expectedSha256: remote.sha256,
+        versionName: remote.versionName,
+      });
+      setApkInstallState(next);
+    }
+  };
+
+  const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const updatePromoApp = (appId: string, patch: Partial<PromoAppItem>) => {
     onChangePromoShowcase({
@@ -239,15 +327,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-white dark:bg-[#111316] border border-[#DDDCD5] dark:border-[#2A2D34] w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl">
+      <div className="bg-white dark:bg-[#111316] border border-[#DDDCD5] dark:border-[#2A2D34] w-full max-w-5xl max-h-[90vh] h-[86vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 p-5 border-b border-[#DDDCD5] dark:border-[#22252A] shrink-0">
+        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-[#DDDCD5] dark:border-[#22252A] bg-[#FAF9F6] dark:bg-[#0D0F12] shrink-0">
           <div>
             <h2 className="font-display text-2xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE]">
               Paramètres du Lecteur Pro
             </h2>
             <p className="text-xs text-[#5C5F66] dark:text-[#9699A0] mt-0.5">
-              Tampon HLS, thèmes, décodeur matériel ExoPlayer, DVR USB/NAS, EPG, pays visibles et sauvegarde.
+              Navigation TV : Haut/Bas pour les catégories · Droite pour régler · OK pour valider · Retour pour fermer.
             </p>
           </div>
           <button
@@ -255,18 +343,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             data-testid="settings-close-header-btn"
             onClick={onClose}
             aria-label="Fermer les paramètres"
-            className="px-3 h-10 border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#181B21] hover:border-[#D9381E] text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] inline-flex items-center gap-1.5 shrink-0 transition-colors"
+            className="px-4 h-11 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#181B21] hover:border-[#D9381E] text-xs sm:text-sm font-semibold text-[#121316] dark:text-[#F3F2EE] inline-flex items-center gap-2 shrink-0 transition-colors"
           >
             <X className="w-4 h-4" />
             <span>Fermer</span>
           </button>
         </div>
 
-        <div className="p-5 space-y-5 flex-1 overflow-y-auto thin-scrollbar">
-          {/* Tabs */}
+        {/* Smarters Pro 2-Column Body: Left Category Rail + Right Options Panel */}
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
           <div
             role="tablist"
-            className="flex items-center gap-5 border-b border-[#DDDCD5] dark:border-[#22252A] overflow-x-auto thin-scrollbar"
+            aria-label="Catégories de paramètres"
+            className="md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-[#DDDCD5] dark:border-[#22252A] bg-[#F6F5F0] dark:bg-[#0B0D10] p-2.5 flex md:flex-col gap-1.5 overflow-x-auto md:overflow-y-auto thin-scrollbar"
           >
             {[
               { id: 'player' as const, label: 'Lecteur & Flux', icon: SlidersHorizontal },
@@ -290,22 +379,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   role="tab"
                   aria-selected={active}
                   data-testid={`settings-tab-${tab.id}`}
+                  onFocus={() => {
+                    if (activeTab !== tab.id) {
+                      setActiveTab(tab.id);
+                      setFeedback(null);
+                    }
+                  }}
                   onClick={() => {
                     setActiveTab(tab.id);
                     setFeedback(null);
                   }}
-                  className={`flex items-center gap-2 pb-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 -mb-px ${
+                  className={`min-h-[46px] px-3.5 py-2.5 text-left text-xs sm:text-sm font-semibold flex items-center gap-3 border-b-2 md:border-b-0 md:border-l-4 transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? 'border-[#D9381E] text-[#121316] dark:text-[#F3F2EE]'
-                      : 'border-transparent text-[#5C5F66] dark:text-[#8E929B] hover:text-[#121316] dark:hover:text-[#F3F2EE]'
+                      ? 'border-[#D9381E] bg-[#D9381E]/15 text-[#121316] dark:text-white'
+                      : 'border-transparent bg-transparent text-[#5C5F66] dark:text-[#9699A0] hover:bg-black/5 dark:hover:bg-white/5 hover:text-[#121316] dark:hover:text-white'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#D9381E]' : ''}`} />
                   <span>{tab.label}</span>
                 </button>
               );
             })}
           </div>
+
+          <div className="flex-1 min-w-0 p-5 space-y-5 overflow-y-auto thin-scrollbar">
 
           {feedback && (
             <div
@@ -587,10 +684,168 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Cpu className="w-4 h-4 text-[#FF5A36] shrink-0" />
                   <span>
                     {nativeCaps.isApk
-                      ? `Mode APK Fire TV / Android actif (API ${nativeCaps.androidApi}) — Media3 ExoPlayer Matériel & DVR prêts.`
-                      : 'Modules Media3 ExoPlayer Matériel et DVR USB/NAS intégrés dans l’APK Fire TV. Vos préférences ici sont enregistrées et s’activent dès installation de l’APK.'}
+                      ? `Mode APK Fire TV / Android actif (v${installedVer.versionName} · code ${installedVer.versionCode} · API ${nativeCaps.androidApi}).`
+                      : `Version web v${installedVer.versionName} — Modules Media3 ExoPlayer, DVR USB/NAS et Mise à jour TV GitHub intégrés dans l’APK.`}
                   </span>
                 </div>
+              </div>
+
+              {/* GitHub Direct TV OTA Auto-Update (Zero-Uninstall) */}
+              <div
+                data-testid="github-ota-update-card"
+                className="p-4 border border-[#DDDCD5] dark:border-[#262A32] bg-[#FAF9F6] dark:bg-[#0D0F12] space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#121316] dark:text-[#F3F2EE] flex items-center gap-1.5">
+                      <Download className="w-3.5 h-3.5 text-[#FF5A36]" />
+                      <span>Mise à jour TV en direct via GitHub (sans désinstaller)</span>
+                    </h3>
+                    <p className="text-[11px] text-[#5C5F66] dark:text-[#8E929B] mt-0.5">
+                      Dès qu’un nouveau fichier est partagé sur GitHub, mettez Xalam Pro à jour sur votre TV en 1 clic tout en gardant vos codes Xtream et favoris.
+                    </p>
+                  </div>
+                  <span className="px-2 py-1 border border-[#DDDCD5] dark:border-[#2A2D34] text-[10px] font-mono-num text-[#5C5F66] dark:text-[#A4A8B2]">
+                    v{installedVer.versionName} (#{installedVer.versionCode})
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                  <div className="sm:col-span-2 space-y-1">
+                    <label
+                      htmlFor="github-update-repo"
+                      className="block text-[11px] font-semibold text-[#5C5F66] dark:text-[#9699A0]"
+                    >
+                      Dépôt GitHub (utilisateur/depot ou lien GitHub)
+                    </label>
+                    <input
+                      id="github-update-repo"
+                      data-testid="github-update-repo-input"
+                      type="text"
+                      value={effectiveGithubRepo}
+                      onChange={(e) =>
+                        onChangeSettings({ ...settings, githubUpdateRepo: e.target.value })
+                      }
+                      placeholder="ex. monpseudo/xalam-pro"
+                      className="w-full h-10 px-3 bg-white dark:bg-[#14171C] border border-[#DDDCD5] dark:border-[#2A2D34] text-xs font-mono-num text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={handleCheckGithubUpdates}
+                    data-testid="check-github-update-btn"
+                    className="h-10 px-4 bg-[#D9381E] hover:bg-[#B82D16] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                    <span>{checkingUpdate ? 'Vérification…' : 'Vérifier les mises à jour'}</span>
+                  </button>
+                </div>
+
+                <label className="flex items-center justify-between gap-4 pt-1 cursor-pointer">
+                  <span className="text-[11px] text-[#5C5F66] dark:text-[#A4A8B2]">
+                    Vérifier automatiquement au démarrage de Xalam Pro sur la TV
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={settings.autoCheckUpdates}
+                    onChange={(e) =>
+                      onChangeSettings({ ...settings, autoCheckUpdates: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#D9381E] shrink-0"
+                  />
+                </label>
+
+                {/* Update Check Feedback & 1-Click TV Installer */}
+                {localUpdateResult && (
+                  <div
+                    data-testid="github-update-status"
+                    className={`p-3 border text-xs space-y-2 ${
+                      localUpdateResult.status === 'update_available'
+                        ? 'border-[#D9381E]/60 bg-[#D9381E]/10 text-[#F3F2EE]'
+                        : localUpdateResult.status === 'up_to_date'
+                          ? 'border-emerald-700/60 bg-emerald-950/25 text-emerald-300'
+                          : 'border-amber-700/50 bg-amber-950/25 text-amber-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        {localUpdateResult.message}
+                        {localUpdateResult.remote?.fileSizeBytes
+                          ? ` (${formatApkSizeMb(localUpdateResult.remote.fileSizeBytes)})`
+                          : ''}
+                      </span>
+
+                      {localUpdateResult.status === 'update_available' &&
+                        localUpdateResult.remote &&
+                        isSafeGithubApkUrl(localUpdateResult.remote.apkUrl) &&
+                        (nativeCaps.inAppUpdater ? (
+                          <button
+                            type="button"
+                            disabled={
+                              apkInstallState.state === 'downloading' ||
+                              apkInstallState.state === 'verifying'
+                            }
+                            onClick={
+                              apkInstallState.state === 'permission_required'
+                                ? () => setApkInstallState(installDownloadedNativeApk())
+                                : handleLaunchApkUpdate
+                            }
+                            data-testid="settings-install-tv-update-btn"
+                            className="px-3.5 h-9 bg-[#D9381E] hover:bg-[#B82D16] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>
+                              {apkInstallState.state === 'downloading'
+                                ? `Téléchargement ${apkInstallState.progress}%`
+                                : apkInstallState.state === 'permission_required'
+                                  ? 'Installer maintenant'
+                                  : 'Télécharger & Mettre à jour'}
+                            </span>
+                          </button>
+                        ) : (
+                          <a
+                            href={localUpdateResult.remote.apkUrl}
+                            download="Xalam-Pro-FireTV.apk"
+                            data-testid="settings-download-apk-link"
+                            className="px-3.5 h-9 bg-[#D9381E] hover:bg-[#B82D16] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Télécharger l’APK v{localUpdateResult.remote.versionName}</span>
+                          </a>
+                        ))}
+                    </div>
+
+                    {(apkInstallState.state === 'downloading' ||
+                      apkInstallState.state === 'verifying') && (
+                      <div className="w-full h-1.5 bg-[#1B1E24] overflow-hidden">
+                        <div
+                          className="h-full bg-[#FF5A36] transition-all duration-300"
+                          style={{ width: `${Math.max(4, apkInstallState.progress)}%` }}
+                        />
+                      </div>
+                    )}
+
+                    {apkInstallState.state === 'permission_required' && (
+                      <div className="text-[11px] text-amber-200 flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span>
+                          Autorisez « Installer des applications inconnues » pour Xalam Pro puis cliquez sur Installer maintenant.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openNativeInstallPermissionSettings()}
+                          className="underline font-semibold text-amber-100"
+                        >
+                          Ouvrir les paramètres TV
+                        </button>
+                      </div>
+                    )}
+
+                    {apkInstallState.state === 'error' && apkInstallState.error && (
+                      <p className="text-[11px] text-red-300">{apkInstallState.error}</p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Decoder Mode */}
@@ -1178,38 +1433,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   );
                 })}
               </div>
-
-              {allGroups.length > 0 && (
-                <div className="space-y-2 pt-2 border-t border-[#ECEAE3] dark:border-[#1F2228]">
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#5C5F66] dark:text-[#8E929B]">
-                    Bouquets fournisseur ({allGroups.length})
-                  </h3>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[160px] overflow-y-auto thin-scrollbar pr-1">
-                    {allGroups.map((g) => {
-                      const isHidden = settings.hiddenGroups.includes(g);
-                      return (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => toggleHiddenGroup(g)}
-                          className={`px-2.5 py-2 border text-left text-xs flex items-center justify-between gap-1.5 ${
-                            isHidden
-                              ? 'border-[#2A2D34] bg-[#0B0D10] text-[#6B707B] line-through opacity-70'
-                              : 'border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#16191F] text-[#121316] dark:text-[#F3F2EE]'
-                          }`}
-                        >
-                          <span className="truncate">{g}</span>
-                          {isHidden ? (
-                            <EyeOff className="w-3 h-3 text-[#FF5A36] shrink-0" />
-                          ) : (
-                            <Eye className="w-3 h-3 text-emerald-500 shrink-0" />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -1289,16 +1512,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span>Exporter la sauvegarde (.json)</span>
                   </button>
 
-                  <label className="px-4 h-10 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#16191F] hover:border-[#D9381E] text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] cursor-pointer inline-flex items-center gap-2 transition-colors">
+                  <input
+                    ref={restoreFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleImportFile}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => restoreFileInputRef.current?.click()}
+                    className="px-4 h-10 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#16191F] hover:border-[#D9381E] text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] inline-flex items-center gap-2 transition-colors"
+                  >
                     <Upload className="w-4 h-4" />
                     <span>Restaurer une sauvegarde</span>
-                    <input
-                      type="file"
-                      accept=".json,application/json"
-                      onChange={handleImportFile}
-                      className="sr-only"
-                    />
-                  </label>
+                  </button>
 
                   <button
                     type="button"
@@ -1318,18 +1546,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           )}
+          </div>
         </div>
 
         {/* Persistent Footer Bar */}
         <div className="px-5 py-3.5 border-t border-[#DDDCD5] dark:border-[#22252A] bg-[#FAF9F6] dark:bg-[#0D0F12] flex items-center justify-between gap-4 shrink-0">
-          <span className="text-[11px] text-[#5C5F66] dark:text-[#8E929B]">
-            Modifications appliquées et enregistrées automatiquement.
+          <span className="text-[11px] font-mono-num text-[#5C5F66] dark:text-[#8E929B]">
+            Modifications appliquées automatiquement · Retour / Échap pour fermer
           </span>
           <button
             type="button"
             data-testid="settings-close-footer-btn"
             onClick={onClose}
-            className="px-5 h-10 bg-[#D9381E] hover:bg-[#B82D16] text-white text-xs font-semibold inline-flex items-center gap-2 shrink-0 transition-colors"
+            className="px-6 h-11 bg-[#D9381E] hover:bg-[#B82D16] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shrink-0 transition-colors"
           >
             <X className="w-4 h-4" />
             <span>Fermer</span>
