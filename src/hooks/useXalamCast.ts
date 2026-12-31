@@ -4,6 +4,7 @@ import {
   canCaptureVideoStream,
   classifyCastMediaUrl,
   normalizeCastCode,
+  resolveCastApiUrl,
   type CastMediaPayload,
 } from '../utils/castHelpers';
 
@@ -670,7 +671,7 @@ export function useXalamCast(): UseXalamCastReturn {
       try {
         const uploadRes = await new Promise<{ streamUrl: string; filename: string }>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
-          xhr.open('POST', `/api/cast/rooms/${encodeURIComponent(roomCode)}/upload`, true);
+          xhr.open('POST', resolveCastApiUrl(`/api/cast/rooms/${encodeURIComponent(roomCode)}/upload`), true);
           xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
           xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
           xhr.setRequestHeader('X-Cast-Client', castClientIdRef.current);

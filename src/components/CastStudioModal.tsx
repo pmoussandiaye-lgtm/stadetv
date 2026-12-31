@@ -30,6 +30,7 @@ import {
   formatCastClock,
   formatCastCodeDisplay,
   normalizeCastCode,
+  resolveXalamBackendOrigin,
 } from '../utils/castHelpers';
 import type { UseXalamCastReturn } from '../hooks/useXalamCast';
 
@@ -108,7 +109,7 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
       setQrDataUrl('');
       return;
     }
-    const joinUrl = buildCastJoinUrl(window.location.origin, cast.roomCode);
+    const joinUrl = buildCastJoinUrl(resolveXalamBackendOrigin(), cast.roomCode);
     QRCode.toDataURL(joinUrl, {
       width: 220,
       margin: 2,
@@ -192,7 +193,7 @@ export const CastStudioModal: React.FC<CastStudioModalProps> = ({
 
   const joinUrl =
     cast.role === 'tv' && cast.roomCode
-      ? buildCastJoinUrl(window.location.origin, cast.roomCode)
+      ? buildCastJoinUrl(resolveXalamBackendOrigin(), cast.roomCode)
       : '';
 
   const isPhonePaired = cast.role === 'phone' && cast.connectionStatus === 'connected';

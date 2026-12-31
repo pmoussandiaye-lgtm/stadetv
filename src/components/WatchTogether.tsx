@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { Copy, Film, Link2, LogIn, Pause, Play, RotateCcw, RotateCw, Users, Volume2, VolumeX, X } from 'lucide-react';
-import { classifyCastMediaUrl, formatCastClock } from '../utils/castHelpers';
+import {
+  buildWatchWebSocketUrl,
+  classifyCastMediaUrl,
+  formatCastClock,
+  resolveCastApiUrl,
+  resolveXalamBackendOrigin,
+} from '../utils/castHelpers';
 import { parseWatchRoomId, watchBlockReason, type WatchMedia } from '../utils/watchTogether';
 
 interface WatchTogetherProps {
@@ -67,7 +73,7 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
   const isYouTube = media?.kind === 'embed' && media.url.startsWith(YT_ORIGIN);
   const canSync = media?.kind !== 'embed' || isYouTube;
   const isHost = Boolean(session?.hostKey);
-  const inviteUrl = session ? `${window.location.origin}/?watch=${session.roomId}` : '';
+  const inviteUrl = session ? `${resolveXalamBackendOrigin()}/?watch=${session.roomId}` : '';
 
   const send = (payload: unknown) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify(payload));
@@ -115,7 +121,7 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
   const uploadFile = (file: File, s: Session) => {
     setProgress(0);
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/watch/rooms/${s.roomId}/upload`);
+    xhr.open('POST', resolveCastApiUrl(`/api/watch/rooms/${s.roomId}/upload`));
     xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
     xhr.setRequestHeader('X-Watch-Host', s.hostKey || '');
     xhr.upload.onprogress = (e) => e.lengthComputable && setProgress(Math.round((e.loaded / e.total) * 100));
@@ -147,7 +153,7 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
     } catch {
       // Storage unavailable
     }
-    const ws = new WebSocket(`${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/watch-ws`);
+    const ws = new WebSocket(buildWatchWebSocketUrl());
     wsRef.current = ws;
     let ping = 0;
     ws.onopen = () => {
@@ -258,6 +264,7 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
     const ready = () => applyTarget(0.7);
     const fail = () => setNotice('Cette vidéo ne s’ouvre pas ici (hors ligne ou bloquée dans votre pays).');
     video.addEventListener('loadedmetadata', ready);
+    const playbackUrl = media.url.startsWith('/api/') ? resolveCastApiUrl(media.url) : media.url;
     if (media.kind === 'hls' && Hls.isSupported()) {
       hls = new Hls({ enableWorker: true });
       hls.on(Hls.Events.LEVEL_LOADED, (_e, data) => {
@@ -270,15 +277,15 @@ export const WatchTogether: React.FC<WatchTogetherProps> = ({ current, currentIs
         if (retries > 4) return fail();
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR) return hls?.recoverMediaError();
         window.clearTimeout(retryTimer);
-        retryTimer = window.setTimeout(() => (hls?.levels.length ? hls.startLoad() : hls?.loadSource(media.url)), 1500);
+        retryTimer = window.setTimeout(() => (hls?.levels.length ? hls.startLoad() : hls?.loadSource(playbackUrl)), 1500);
       });
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         retries = 0;
       });
-      hls.loadSource(media.url);
+      hls.loadSource(playbackUrl);
       hls.attachMedia(video);
     } else {
-      video.src = media.url;
+      video.src = playbackUrl;
       video.addEventListener('error', fail);
     }
     return () => {

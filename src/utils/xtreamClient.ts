@@ -44,7 +44,10 @@ export const XTREAM_FALLBACK_USER_AGENTS: string[] = [
   XTREAM_UA_PRESETS.smarters.userAgent,
   XTREAM_UA_PRESETS.tivimate.userAgent,
   XTREAM_UA_PRESETS.vlc.userAgent,
+  'XCIPTV',
+  'IPTV Smarters Pro',
   'IPTVSmartersPlayer',
+  'Lavf/58.76.100',
   XTREAM_UA_PRESETS.chrome.userAgent,
 ];
 
@@ -101,12 +104,32 @@ export function buildXtreamUserAgentOrder(
 }
 
 export function buildXtreamHeaders(userAgent: string): Record<string, string> {
+  // Minimal headers matching real IPTV apps (IPTV Smarters / TiviMate / VLC).
+  // Avoids Connection: close and synthetic browser headers that trigger Cloudflare/WAF 403.
   return {
     'User-Agent': userAgent,
-    Accept: 'application/json, text/plain, */*',
-    'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-    Connection: 'close',
+    Accept: '*/*',
   };
+}
+
+export function buildXtreamPanelApiUrl(baseUrl: string, username: string, password: string): string {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  return `${cleanBase}/panel_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
+}
+
+export function buildXtreamM3uFallbackUrls(
+  baseUrl: string,
+  username: string,
+  password: string
+): string[] {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const u = encodeURIComponent(username);
+  const p = encodeURIComponent(password);
+  return [
+    `${cleanBase}/get.php?username=${u}&password=${p}&type=m3u_plus&output=m3u8`,
+    `${cleanBase}/get.php?username=${u}&password=${p}&type=m3u_plus&output=ts`,
+    `${cleanBase}/get.php?username=${u}&password=${p}&type=m3u&output=m3u8`,
+  ];
 }
 
 /**

@@ -196,10 +196,108 @@ export function classifyCastMediaUrl(rawInput: string): ClassifiedCastUrl {
   };
 }
 
-export function buildCastWebSocketUrl(locationObj?: { protocol: string; host: string }): string {
-  const loc = locationObj || (typeof window !== 'undefined' ? window.location : { protocol: 'http:', host: 'localhost:3000' });
-  const wsProtocol = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${wsProtocol}//${loc.host}/api/cast-ws`;
+export const DEFAULT_XALAM_CLOUD_ORIGIN =
+  'https://ais-pre-tmlazywbzbbg7gn26uxkrh-663313020307.us-east1.run.app';
+
+export interface SimpleLocationLike {
+  protocol: string;
+  host: string;
+  hostname?: string;
+  port?: string;
+}
+
+function readConfiguredBackendOrigin(envOverride?: string): string {
+  const raw =
+    envOverride !== undefined
+      ? envOverride
+      : typeof import.meta !== 'undefined' &&
+          (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_BACKEND_URL
+        ? (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_BACKEND_URL || ''
+        : '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (trimmed && /^https?:\/\//i.test(trimmed)) return trimmed;
+  return DEFAULT_XALAM_CLOUD_ORIGIN;
+}
+
+export function isStandaloneCapacitorOrigin(locationObj?: SimpleLocationLike): boolean {
+  const loc =
+    locationObj ||
+    (typeof window !== 'undefined'
+      ? {
+          protocol: window.location.protocol,
+          host: window.location.host,
+          hostname: window.location.hostname,
+          port: window.location.port,
+        }
+      : { protocol: 'http:', host: 'localhost:3000', hostname: 'localhost', port: '3000' });
+
+  const proto = (loc.protocol || '').toLowerCase();
+  if (proto === 'capacitor:' || proto === 'ionic:' || proto === 'file:') return true;
+
+  const hostLower = (loc.host || '').toLowerCase();
+  const hostname = (loc.hostname || hostLower.split(':')[0] || '').toLowerCase();
+  const port = loc.port !== undefined ? loc.port : hostLower.includes(':') ? hostLower.split(':')[1] : '';
+
+  // Capacitor Android WebView serves bundled assets on https://localhost (or http://localhost) with NO port.
+  // Local dev runs on http://localhost:3000 (explicit port), so it stays local.
+  if ((hostname === 'localhost' || hostname === '127.0.0.1') && !port) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveXalamBackendOrigin(
+  locationObj?: SimpleLocationLike,
+  envOverride?: string
+): string {
+  const loc =
+    locationObj ||
+    (typeof window !== 'undefined'
+      ? {
+          protocol: window.location.protocol,
+          host: window.location.host,
+          hostname: window.location.hostname,
+          port: window.location.port,
+        }
+      : { protocol: 'http:', host: 'localhost:3000', hostname: 'localhost', port: '3000' });
+
+  if (isStandaloneCapacitorOrigin(loc)) {
+    return readConfiguredBackendOrigin(envOverride);
+  }
+  return `${loc.protocol}//${loc.host}`.replace(/\/+$/, '');
+}
+
+export function resolveCastApiUrl(
+  pathOrUrl: string,
+  locationObj?: SimpleLocationLike,
+  envOverride?: string
+): string {
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  const origin = resolveXalamBackendOrigin(locationObj, envOverride);
+  return `${origin}${cleanPath}`;
+}
+
+export function buildCastWebSocketUrl(
+  locationObj?: SimpleLocationLike,
+  envOverride?: string
+): string {
+  const backendOrigin = resolveXalamBackendOrigin(locationObj, envOverride);
+  const parsed = new URL(backendOrigin);
+  const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${wsProtocol}//${parsed.host}/api/cast-ws`;
+}
+
+export function buildWatchWebSocketUrl(
+  locationObj?: SimpleLocationLike,
+  envOverride?: string
+): string {
+  const backendOrigin = resolveXalamBackendOrigin(locationObj, envOverride);
+  const parsed = new URL(backendOrigin);
+  const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${wsProtocol}//${parsed.host}/api/watch-ws`;
 }
 
 export function canCaptureVideoStream(videoEl?: HTMLVideoElement | null): boolean {

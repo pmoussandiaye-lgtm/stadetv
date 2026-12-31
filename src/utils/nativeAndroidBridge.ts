@@ -65,6 +65,8 @@ interface XalamAndroidNativeInterface {
     userAgent: string
   ) => boolean;
   xtreamHttpGet?: (url: string, userAgent: string) => string;
+  xtreamHttpPost?: (url: string, formBody: string, userAgent: string) => string;
+  setImmersiveFullscreen?: (enabled: boolean) => boolean;
   openExternalPlayer?: (url: string, title: string) => boolean;
   startDvrRecording?: (
     url: string,
@@ -447,6 +449,42 @@ export function nativeXtreamHttpGet(
     };
   } catch {
     return null;
+  }
+}
+
+export function nativeXtreamHttpPost(
+  url: string,
+  formBody: string,
+  userAgent: string
+): { status: number; body: string; finalUrl?: string; error?: string } | null {
+  const bridge = getBridge();
+  if (!bridge?.xtreamHttpPost) return null;
+  try {
+    const raw = bridge.xtreamHttpPost(url, formBody, userAgent);
+    const parsed = JSON.parse(raw) as {
+      status?: number;
+      body?: string;
+      finalUrl?: string;
+      error?: string;
+    };
+    return {
+      status: typeof parsed.status === 'number' ? parsed.status : 0,
+      body: typeof parsed.body === 'string' ? parsed.body : '',
+      finalUrl: parsed.finalUrl,
+      error: parsed.error,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setNativeImmersiveFullscreen(enabled: boolean): boolean {
+  const bridge = getBridge();
+  if (!bridge?.setImmersiveFullscreen) return false;
+  try {
+    return Boolean(bridge.setImmersiveFullscreen(enabled));
+  } catch {
+    return false;
   }
 }
 

@@ -22,6 +22,8 @@ import type { LiveMatchScore, SportCategory } from './src/types/iptv.ts';
 import { normalizeXtreamBaseUrl } from './src/utils/m3uParser.ts';
 import {
   buildXtreamHeaders,
+  buildXtreamM3uFallbackUrls,
+  buildXtreamPanelApiUrl,
   executeWithXtreamAnti403,
   type XtreamUserAgentPreset,
 } from './src/utils/xtreamClient.ts';
@@ -340,6 +342,31 @@ async function fetchRealEspnScores(): Promise<LiveMatchScore[]> {
 
 async function startServer() {
   const app = express();
+
+  // Allow standalone Fire TV / Android Capacitor APK origins to reach /api/* (Cast upload, Watch Together, Xtream fallback)
+  const ALLOWED_NATIVE_ORIGINS = new Set([
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+    'ionic://localhost',
+  ]);
+  app.use('/api', (req, res, next) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.toLowerCase() : '';
+    if (origin && ALLOWED_NATIVE_ORIGINS.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, X-File-Name, X-Cast-Client, X-Watch-Host, Range'
+      );
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -545,7 +572,7 @@ async function startServer() {
       const safeBase = await assertPublicDestination(base);
       const authUrl = `${safeBase}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
 
-      const { response: authRes, usedUserAgent, usedUrl } = await executeWithXtreamAnti403(
+      let { response: authRes, usedUserAgent, usedUrl } = await executeWithXtreamAnti403(
         authUrl,
         async (targetUrl, headers) => {
           const validatedTarget = await assertPublicDestination(targetUrl);
@@ -563,6 +590,135 @@ async function startServer() {
         },
         uaPreset
       );
+
+      // Strategy 2: POST /player_api.php if GET returns 403/406/451
+      if (authRes.status === 403 || authRes.status === 406 || authRes.status === 451) {
+        const postEndpoint = `${safeBase}/player_api.php`;
+        const formBody = new URLSearchParams({ username, password }).toString();
+        const postAttempt = await executeWithXtreamAnti403(
+          postEndpoint,
+          async (targetUrl, headers) => {
+            const validatedTarget = await assertPublicDestination(targetUrl);
+            const upstream = await fetch(validatedTarget, {
+              method: 'POST',
+              signal: AbortSignal.timeout(10000),
+              headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: formBody,
+              redirect: 'follow',
+            });
+            if (!upstream.ok) {
+              upstream.body?.cancel().catch(() => {});
+              return { status: upstream.status, data: null };
+            }
+            const json = await upstream.json().catch(() => null);
+            return { status: upstream.status, data: json };
+          },
+          uaPreset
+        );
+        if (postAttempt.response.status >= 200 && postAttempt.response.status < 300 && (postAttempt.response.data as { user_info?: unknown })?.user_info) {
+          authRes = postAttempt.response;
+          usedUserAgent = postAttempt.usedUserAgent;
+        }
+      }
+
+      // Strategy 3: GET /panel_api.php fallback
+      if (authRes.status === 403 || authRes.status === 406 || authRes.status === 451 || authRes.status === 404) {
+        const panelUrl = buildXtreamPanelApiUrl(safeBase, username, password);
+        const panelAttempt = await executeWithXtreamAnti403(
+          panelUrl,
+          async (targetUrl, headers) => {
+            const validatedTarget = await assertPublicDestination(targetUrl);
+            const upstream = await fetch(validatedTarget, {
+              signal: AbortSignal.timeout(10000),
+              headers,
+              redirect: 'follow',
+            });
+            if (!upstream.ok) {
+              upstream.body?.cancel().catch(() => {});
+              return { status: upstream.status, data: null };
+            }
+            const json = await upstream.json().catch(() => null);
+            return { status: upstream.status, data: json };
+          },
+          uaPreset
+        );
+        const panelData = panelAttempt.response.data as {
+          user_info?: { auth?: number | string; status?: string; exp_date?: string; max_connections?: string | number };
+          available_channels?: Record<string, Record<string, unknown>> | Array<Record<string, unknown>>;
+        } | null;
+        if (panelAttempt.response.status >= 200 && panelAttempt.response.status < 300 && panelData?.user_info) {
+          if (Number(panelData.user_info.auth) === 0) {
+            return res.status(401).json({ error: 'Identifiants Xtream Codes refusés par le serveur.' });
+          }
+          const rawChannels = panelData.available_channels
+            ? Array.isArray(panelData.available_channels)
+              ? panelData.available_channels
+              : Object.values(panelData.available_channels)
+            : [];
+          const normalizedPanelStreams = rawChannels
+            .slice(0, 500)
+            .map((s) => ({
+              streamId: Number(s.stream_id || s.num || 0),
+              name: String(s.name || `Chaîne ${s.stream_id || ''}`),
+              icon: String(s.stream_icon || ''),
+              epgId: String(s.epg_channel_id || ''),
+              categoryName: String(s.category_name || 'Général'),
+              catchupDays: s.tv_archive ? Number(s.tv_archive_duration || 3) : 0,
+            }))
+            .filter((s) => s.streamId > 0);
+          if (normalizedPanelStreams.length > 0) {
+            return res.json({
+              serverStatus: panelData.user_info.status || 'Active',
+              expDate: panelData.user_info.exp_date || null,
+              maxConnections: panelData.user_info.max_connections ? String(panelData.user_info.max_connections) : null,
+              streams: normalizedPanelStreams,
+              vodStreams: [],
+              series: [],
+            });
+          }
+        }
+      }
+
+      // Strategy 4: GET /get.php M3U fallback (succeeds on panels blocking player_api.php with 403)
+      if (authRes.status === 403 || authRes.status === 406 || authRes.status === 451 || authRes.status === 404) {
+        const m3uUrls = buildXtreamM3uFallbackUrls(safeBase, username, password);
+        for (const m3uUrl of m3uUrls) {
+          const m3uAttempt = await executeWithXtreamAnti403(
+            m3uUrl,
+            async (targetUrl, headers) => {
+              const validatedTarget = await assertPublicDestination(targetUrl);
+              const upstream = await fetch(validatedTarget, {
+                signal: AbortSignal.timeout(12000),
+                headers,
+                redirect: 'follow',
+              });
+              if (!upstream.ok) {
+                upstream.body?.cancel().catch(() => {});
+                return { status: upstream.status, data: null };
+              }
+              const text = await readTextWithLimit(upstream, MAX_M3U_BYTES).catch(() => '');
+              return { status: upstream.status, data: text };
+            },
+            uaPreset
+          );
+          const rawM3u = typeof m3uAttempt.response.data === 'string' ? m3uAttempt.response.data : '';
+          if (
+            m3uAttempt.response.status >= 200 &&
+            m3uAttempt.response.status < 300 &&
+            (rawM3u.includes('#EXTM3U') || rawM3u.includes('#EXTINF'))
+          ) {
+            return res.json({
+              serverStatus: 'Active (M3U)',
+              expDate: null,
+              maxConnections: null,
+              m3uContent: rawM3u,
+              streams: [],
+              vodStreams: [],
+              series: [],
+            });
+          }
+        }
+      }
 
       if (authRes.status === 401) {
         return res.status(401).json({ error: 'Identifiants Xtream Codes refusés par le serveur (HTTP 401).' });

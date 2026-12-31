@@ -3,11 +3,16 @@ import assert from 'node:assert/strict';
 import {
   buildCastJoinUrl,
   buildCastWebSocketUrl,
+  buildWatchWebSocketUrl,
   classifyCastMediaUrl,
+  DEFAULT_XALAM_CLOUD_ORIGIN,
   formatCastClock,
   formatCastCodeDisplay,
+  isStandaloneCapacitorOrigin,
   normalizeCastCode,
   parseCastQueryParams,
+  resolveCastApiUrl,
+  resolveXalamBackendOrigin,
 } from './castHelpers';
 
 test('normalizeCastCode and formatCastCodeDisplay sanitize 6-digit TV codes cleanly', () => {
@@ -80,5 +85,33 @@ test('formatCastClock and buildCastWebSocketUrl produce expected formats', () =>
   assert.equal(
     buildCastWebSocketUrl({ protocol: 'http:', host: 'localhost:3000' }),
     'ws://localhost:3000/api/cast-ws'
+  );
+});
+
+test('standalone Capacitor Fire TV origins route Cast, Watch Together, and API URLs to cloud backend', () => {
+  assert.equal(isStandaloneCapacitorOrigin({ protocol: 'https:', host: 'localhost' }), true);
+  assert.equal(isStandaloneCapacitorOrigin({ protocol: 'capacitor:', host: 'localhost' }), true);
+  assert.equal(isStandaloneCapacitorOrigin({ protocol: 'http:', host: 'localhost:3000' }), false);
+  assert.equal(isStandaloneCapacitorOrigin({ protocol: 'https:', host: 'xalam.run.app' }), false);
+
+  assert.equal(
+    resolveXalamBackendOrigin({ protocol: 'https:', host: 'localhost' }, ''),
+    DEFAULT_XALAM_CLOUD_ORIGIN
+  );
+  assert.equal(
+    buildCastWebSocketUrl({ protocol: 'https:', host: 'localhost' }, 'https://cast.xalam.tv/'),
+    'wss://cast.xalam.tv/api/cast-ws'
+  );
+  assert.equal(
+    buildWatchWebSocketUrl({ protocol: 'https:', host: 'localhost' }, 'https://cast.xalam.tv'),
+    'wss://cast.xalam.tv/api/watch-ws'
+  );
+  assert.equal(
+    resolveCastApiUrl('/api/cast/media/abc', { protocol: 'https:', host: 'localhost' }, 'https://cast.xalam.tv'),
+    'https://cast.xalam.tv/api/cast/media/abc'
+  );
+  assert.equal(
+    resolveCastApiUrl('/api/cast/media/abc', { protocol: 'http:', host: 'localhost:3000' }),
+    'http://localhost:3000/api/cast/media/abc'
   );
 });

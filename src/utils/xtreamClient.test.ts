@@ -4,6 +4,9 @@ import {
   DEFAULT_XTREAM_USER_AGENT,
   XTREAM_UA_PRESETS,
   buildProtocolFallbackUrls,
+  buildXtreamHeaders,
+  buildXtreamM3uFallbackUrls,
+  buildXtreamPanelApiUrl,
   executeWithXtreamAnti403,
   getPreferredXtreamUserAgent,
 } from './xtreamClient';
@@ -21,6 +24,22 @@ test('normalizeXtreamBaseUrl cleans player_api.php, get.php, /c/ and trailing sl
   );
   assert.equal(normalizeXtreamBaseUrl('tv.example.com:2095/c/'), 'http://tv.example.com:2095');
   assert.equal(normalizeXtreamBaseUrl('  tv.example.com:8080  '), 'http://tv.example.com:8080');
+});
+
+test('buildXtreamHeaders uses clean IPTV headers without Connection: close and builds fallback URLs', () => {
+  const headers = buildXtreamHeaders('IPTVSmartersPro');
+  assert.equal(headers['User-Agent'], 'IPTVSmartersPro');
+  assert.equal(headers['Connection'], undefined);
+
+  assert.equal(
+    buildXtreamPanelApiUrl('http://panel.example:8080/', 'ali', 'p@ss'),
+    'http://panel.example:8080/panel_api.php?username=ali&password=p%40ss'
+  );
+
+  const m3uUrls = buildXtreamM3uFallbackUrls('http://panel.example:8080/', 'ali', '1234');
+  assert.equal(m3uUrls.length, 3);
+  assert.equal(m3uUrls[0], 'http://panel.example:8080/get.php?username=ali&password=1234&type=m3u_plus&output=m3u8');
+  assert.equal(m3uUrls[1], 'http://panel.example:8080/get.php?username=ali&password=1234&type=m3u_plus&output=ts');
 });
 
 test('executeWithXtreamAnti403 rotates User-Agent on HTTP 403 and remembers working UA for host', async () => {

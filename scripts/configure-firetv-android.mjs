@@ -1161,6 +1161,9 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -1171,10 +1174,12 @@ import android.widget.LinearLayout;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.zip.GZIPInputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -1243,8 +1248,7 @@ public class XalamNativeBridge {
         return XalamAppUpdater.installDownloadedApk(context).toString();
     }
 
-    @JavascriptInterface
-    public String xtreamHttpGet(String targetUrl, String userAgent) {
+    private String executeXtreamHttp(String method, String targetUrl, String formBody, String userAgent) {
         JSONObject out = new JSONObject();
         try {
             if (targetUrl == null || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
@@ -1257,25 +1261,37 @@ public class XalamNativeBridge {
                 ? userAgent.trim()
                 : "IPTVSmartersPro";
             String currentUrl = targetUrl.trim();
+            String currentMethod = "POST".equalsIgnoreCase(method) ? "POST" : "GET";
             HttpURLConnection conn = null;
             int status = 0;
 
             for (int hop = 0; hop < 6; hop++) {
                 conn = (HttpURLConnection) new URL(currentUrl).openConnection();
-                conn.setRequestMethod("GET");
+                conn.setRequestMethod(currentMethod);
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(12000);
                 conn.setReadTimeout(45000);
                 conn.setRequestProperty("User-Agent", ua);
-                conn.setRequestProperty("Accept", "application/json, text/plain, */*");
-                conn.setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8");
-                conn.setRequestProperty("Connection", "close");
+                conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Accept-Encoding", "gzip");
+                if ("POST".equals(currentMethod) && formBody != null) {
+                    byte[] payload = formBody.getBytes(StandardCharsets.UTF_8);
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                    conn.setFixedLengthStreamingMode(payload.length);
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(payload);
+                    }
+                }
                 status = conn.getResponseCode();
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                     String loc = conn.getHeaderField("Location");
                     conn.disconnect();
                     if (loc == null || loc.trim().isEmpty()) break;
                     currentUrl = new URL(new URL(currentUrl), loc.trim()).toString();
+                    if (status == 301 || status == 302 || status == 303) {
+                        currentMethod = "GET";
+                    }
                     continue;
                 }
                 break;
@@ -1283,14 +1299,21 @@ public class XalamNativeBridge {
 
             String body = "";
             if (conn != null) {
-                try (InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
-                    if (is != null) {
+                InputStream rawStream = null;
+                InputStream decodedStream = null;
+                try {
+                    rawStream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                    if (rawStream != null) {
+                        String encoding = conn.getContentEncoding();
+                        decodedStream = (encoding != null && encoding.toLowerCase().contains("gzip"))
+                            ? new GZIPInputStream(rawStream)
+                            : rawStream;
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
                         byte[] buf = new byte[16384];
                         int total = 0;
                         int maxBytes = 16 * 1024 * 1024;
                         int n;
-                        while ((n = is.read(buf)) != -1) {
+                        while ((n = decodedStream.read(buf)) != -1) {
                             total += n;
                             if (total > maxBytes) break;
                             baos.write(buf, 0, n);
@@ -1298,6 +1321,8 @@ public class XalamNativeBridge {
                         body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
                     }
                 } finally {
+                    try { if (decodedStream != null) decodedStream.close(); } catch (Exception ignored) {}
+                    try { if (rawStream != null && rawStream != decodedStream) rawStream.close(); } catch (Exception ignored) {}
                     conn.disconnect();
                 }
             }
@@ -1314,6 +1339,51 @@ public class XalamNativeBridge {
             } catch (Exception ignored) {}
             return out.toString();
         }
+    }
+
+    @JavascriptInterface
+    public String xtreamHttpGet(String targetUrl, String userAgent) {
+        return executeXtreamHttp("GET", targetUrl, null, userAgent);
+    }
+
+    @JavascriptInterface
+    public String xtreamHttpPost(String targetUrl, String formBody, String userAgent) {
+        return executeXtreamHttp("POST", targetUrl, formBody, userAgent);
+    }
+
+    @JavascriptInterface
+    public boolean setImmersiveFullscreen(final boolean enabled) {
+        if (activity == null) return false;
+        activity.runOnUiThread(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowInsetsController controller = activity.getWindow().getInsetsController();
+                    if (controller != null) {
+                        if (enabled) {
+                            controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                            controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        } else {
+                            controller.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                        }
+                    }
+                } else {
+                    View decor = activity.getWindow().getDecorView();
+                    if (enabled) {
+                        decor.setSystemUiVisibility(
+                            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        );
+                    } else {
+                        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+                    }
+                }
+            } catch (Exception ignored) {}
+        });
+        return true;
     }
 
     @JavascriptInterface

@@ -13,7 +13,12 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { formatCastClock, formatCastCodeDisplay, type CastMediaPayload } from '../utils/castHelpers';
+import {
+  formatCastClock,
+  formatCastCodeDisplay,
+  resolveCastApiUrl,
+  type CastMediaPayload,
+} from '../utils/castHelpers';
 import type { CastRemoteCommandEvent, TvPlaybackReport } from '../hooks/useXalamCast';
 import { isNativeApp } from '../utils/xtreamImport';
 
@@ -109,7 +114,10 @@ export const TvCastPlayerOverlay: React.FC<TvCastPlayerOverlayProps> = ({
     }
 
     video.srcObject = null;
-    const targetUrl = media.url || '';
+    const rawTargetUrl = media.url || '';
+    const targetUrl = rawTargetUrl.startsWith('/api/')
+      ? resolveCastApiUrl(rawTargetUrl)
+      : rawTargetUrl;
     if (!targetUrl) {
       setPlaybackError('Aucun flux vidéo reçu.');
       return;

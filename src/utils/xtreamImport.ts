@@ -7,6 +7,7 @@ import {
   classifyTvCategory,
   makeShortCode,
   normalizeXtreamBaseUrl,
+  parseM3uPlaylist,
   pickBackdropKey,
 } from './m3uParser';
 import { buildXtreamVodStreamUrl, deduplicateChannels } from './iptvFeatures';
@@ -14,10 +15,13 @@ import { sanitizeSafeMediaUrl } from './urlSecurity';
 import { decodeBase64OrPlain } from './tvNavigation';
 import { PRO_SETTINGS_STORAGE_KEY } from './proSettings';
 import {
+  buildXtreamM3uFallbackUrls,
+  buildXtreamPanelApiUrl,
   executeWithXtreamAnti403,
   type XtreamUserAgentPreset,
 } from './xtreamClient';
-import { nativeXtreamHttpGet } from './nativeAndroidBridge';
+import { nativeXtreamHttpGet, nativeXtreamHttpPost } from './nativeAndroidBridge';
+import { resolveCastApiUrl } from './castHelpers';
 
 /** True inside the Fire TV / Android app, where requests can leave from the user's own network. */
 export function isNativeApp(): boolean {
@@ -65,70 +69,128 @@ function parseJsonSafe(raw: unknown): any {
   }
 }
 
+function extractPanelApiStreams(panelData: any): Row[] {
+  const raw = panelData?.available_channels;
+  if (!raw || typeof raw !== 'object') return [];
+  const entries = Array.isArray(raw) ? raw : Object.values(raw);
+  return entries
+    .filter((item): item is Row => Boolean(item && typeof item === 'object'))
+    .slice(0, 1500)
+    .map((s) => ({
+      streamId: Number(s.stream_id || s.num || 0),
+      name: String(s.name || `Chaîne ${s.stream_id || ''}`).trim(),
+      icon: String(s.stream_icon || ''),
+      epgId: String(s.epg_channel_id || ''),
+      categoryName: String(s.category_name || 'Général'),
+      catchupDays: s.tv_archive ? Number(s.tv_archive_duration || 3) : 0,
+    }))
+    .filter((s) => s.streamId > 0);
+}
+
 /** Same answers as the /api/xtream routes, fetched directly from the provider on Fire TV / Android. */
 export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody): Promise<any> {
   const baseUrl = normalizeXtreamBaseUrl(body.serverUrl);
   const endpointUrl = `${baseUrl}/player_api.php`;
   const uaPreset = body.userAgentPreset || readStoredXtreamUaPreset();
+  const cleanUser = body.username.trim();
+  let preferPost = false;
 
-  const call = async (params: Record<string, string> = {}): Promise<any> => {
+  const sendHttp = async (
+    method: 'GET' | 'POST',
+    targetUrl: string,
+    headers: Record<string, string>,
+    formParams?: Record<string, string>
+  ): Promise<{ status: number; data: unknown }> => {
+    const formBody = formParams ? new URLSearchParams(formParams).toString() : '';
+
+    // 1. Prefer native Android Java HttpURLConnection bridge (supports gzip, redirects, exact IPTV User-Agent)
+    if (method === 'POST') {
+      const nativeRes = nativeXtreamHttpPost(targetUrl, formBody, headers['User-Agent']);
+      if (nativeRes && nativeRes.status > 0) {
+        return { status: nativeRes.status, data: parseJsonSafe(nativeRes.body) ?? nativeRes.body };
+      }
+    } else {
+      const nativeRes = nativeXtreamHttpGet(targetUrl, headers['User-Agent']);
+      if (nativeRes && nativeRes.status > 0) {
+        return { status: nativeRes.status, data: parseJsonSafe(nativeRes.body) ?? nativeRes.body };
+      }
+    }
+
+    // 2. CapacitorHttp fallback with explicit IPTV User-Agent headers
+    if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('CapacitorHttp')) {
+      if (method === 'POST') {
+        const capRes = await CapacitorHttp.post({
+          url: targetUrl,
+          headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' },
+          data: formBody,
+          responseType: 'text',
+          connectTimeout: 12000,
+          readTimeout: 45000,
+        });
+        return { status: capRes.status, data: parseJsonSafe(capRes.data) ?? capRes.data };
+      }
+      const capRes = await CapacitorHttp.get({
+        url: targetUrl,
+        headers,
+        responseType: 'text',
+        connectTimeout: 12000,
+        readTimeout: 45000,
+      });
+      return { status: capRes.status, data: parseJsonSafe(capRes.data) ?? capRes.data };
+    }
+
+    // 3. Direct browser fetch fallback (if CORS permitted by provider)
+    const webRes = await fetch(targetUrl, {
+      method,
+      signal: AbortSignal.timeout(12000),
+      headers:
+        method === 'POST'
+          ? { Accept: '*/*', 'Content-Type': 'application/x-www-form-urlencoded' }
+          : { Accept: '*/*' },
+      body: method === 'POST' ? formBody : undefined,
+    });
+    const text = await webRes.text().catch(() => '');
+    return { status: webRes.status, data: parseJsonSafe(text) ?? text };
+  };
+
+  const callRaw = async (
+    params: Record<string, string> = {},
+    method: 'GET' | 'POST' = preferPost ? 'POST' : 'GET'
+  ): Promise<{ status: number; data: any }> => {
     const allParams: Record<string, string> = {
-      username: body.username.trim(),
+      username: cleanUser,
       password: body.password,
       ...params,
     };
     const qs = new URLSearchParams(allParams).toString();
-    const fullUrl = `${endpointUrl}?${qs}`;
+    const targetUrl = method === 'POST' ? endpointUrl : `${endpointUrl}?${qs}`;
 
     const { response } = await executeWithXtreamAnti403(
-      fullUrl,
-      async (targetUrl, headers) => {
-        // 1. Prefer our native Android bridge (handles http->https redirects + exact User-Agent without Dalvik)
-        const nativeRes = nativeXtreamHttpGet(targetUrl, headers['User-Agent']);
-        if (nativeRes && nativeRes.status > 0) {
-          return { status: nativeRes.status, data: parseJsonSafe(nativeRes.body) ?? nativeRes.body };
-        }
-
-        // 2. Fall back to CapacitorHttp WITH explicit IPTV User-Agent headers (never bare Dalvik)
-        if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('CapacitorHttp')) {
-          const [cleanTarget] = targetUrl.split('?');
-          const capRes = await CapacitorHttp.get({
-            url: cleanTarget,
-            params: allParams,
-            headers,
-            responseType: 'text',
-            connectTimeout: 12000,
-            readTimeout: 45000,
-          });
-          return { status: capRes.status, data: parseJsonSafe(capRes.data) ?? capRes.data };
-        }
-
-        // 3. Direct browser fetch fallback (if CORS permitted by provider)
-        const webRes = await fetch(targetUrl, {
-          signal: AbortSignal.timeout(12000),
-          headers: { Accept: 'application/json, */*' },
-        });
-        const text = await webRes.text().catch(() => '');
-        return { status: webRes.status, data: parseJsonSafe(text) ?? text };
-      },
+      targetUrl,
+      (u, headers) => sendHttp(method, u, headers, method === 'POST' ? allParams : undefined),
       uaPreset
     );
+    return { status: response.status, data: parseJsonSafe(response.data) ?? response.data };
+  };
 
-    if (response.status === 401) {
+  const call = async (params: Record<string, string> = {}): Promise<any> => {
+    const res = await callRaw(params);
+    if (res.status === 401) {
       throw new Error(
         'Identifiants Xtream refusés (HTTP 401). Vérifiez l’identifiant, le mot de passe et la validité de votre abonnement.'
       );
     }
-    if (response.status === 403) {
+    if (res.status === 403) {
       throw new Error(
-        'Votre fournisseur bloque encore l’accès (HTTP 403) malgré les profils Smarters Pro / TiviMate / VLC. Vérifiez dans Paramètres → APK → Profil User-Agent IPTV ou si votre abonnement est limité à une adresse MAC / un seul appareil.'
+        'Votre fournisseur bloque l’accès (HTTP 403) malgré les profils IPTV (Smarters, TiviMate, VLC, XCIPTV).'
       );
     }
-    if (response.status < 200 || response.status >= 300) {
-      throw new Error(`Le serveur Xtream a répondu par une erreur (HTTP ${response.status}).`);
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Le serveur Xtream a répondu par une erreur (HTTP ${res.status}).`);
     }
-    return parseJsonSafe(response.data);
+    return parseJsonSafe(res.data);
   };
+
   const rows = async (params: Record<string, string>): Promise<Row[]> => {
     const data = await call(params).catch(() => []);
     return Array.isArray(data) ? data : [];
@@ -175,10 +237,105 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
     return { listings };
   }
 
-  const auth = await call();
+  // Strategy 1: GET /player_api.php with anti-403 UA rotation
+  let authRes = await callRaw({}, 'GET');
+
+  // Strategy 2: POST /player_api.php (some WAFs block credentials in GET query strings)
+  if (
+    authRes.status === 403 ||
+    authRes.status === 406 ||
+    authRes.status === 451 ||
+    (authRes.status >= 200 && authRes.status < 300 && !authRes.data?.user_info)
+  ) {
+    const postRes = await callRaw({}, 'POST');
+    if (postRes.status >= 200 && postRes.status < 300 && postRes.data?.user_info) {
+      preferPost = true;
+      authRes = postRes;
+    }
+  }
+
+  // Strategy 3: GET /panel_api.php (legacy / modified Xtream panels)
+  if (
+    authRes.status === 403 ||
+    authRes.status === 406 ||
+    authRes.status === 451 ||
+    authRes.status === 404 ||
+    !authRes.data?.user_info
+  ) {
+    const panelUrl = buildXtreamPanelApiUrl(baseUrl, cleanUser, body.password);
+    const { response: panelRes } = await executeWithXtreamAnti403(
+      panelUrl,
+      (u, headers) => sendHttp('GET', u, headers),
+      uaPreset
+    );
+    const panelJson = parseJsonSafe(panelRes.data);
+    if (panelRes.status >= 200 && panelRes.status < 300 && panelJson?.user_info) {
+      if (Number(panelJson.user_info.auth) === 0) {
+        throw new Error('Identifiants Xtream Codes refusés par le serveur.');
+      }
+      const panelStreams = extractPanelApiStreams(panelJson);
+      if (panelStreams.length > 0) {
+        return {
+          serverStatus: panelJson.user_info.status || 'Active',
+          expDate: panelJson.user_info.exp_date || null,
+          maxConnections: panelJson.user_info.max_connections
+            ? String(panelJson.user_info.max_connections)
+            : null,
+          streams: panelStreams,
+          vodStreams: [],
+          series: [],
+        };
+      }
+    }
+  }
+
+  // Strategy 4: GET /get.php M3U fallback (passes even when player_api.php returns HTTP 403!)
+  if (authRes.status === 403 || authRes.status === 406 || authRes.status === 451 || authRes.status === 404) {
+    const m3uUrls = buildXtreamM3uFallbackUrls(baseUrl, cleanUser, body.password);
+    for (const m3uUrl of m3uUrls) {
+      const { response: m3uRes } = await executeWithXtreamAnti403(
+        m3uUrl,
+        (u, headers) => sendHttp('GET', u, headers),
+        uaPreset
+      );
+      const rawText = typeof m3uRes.data === 'string' ? m3uRes.data : '';
+      if (
+        m3uRes.status >= 200 &&
+        m3uRes.status < 300 &&
+        (rawText.includes('#EXTM3U') || rawText.includes('#EXTINF'))
+      ) {
+        return {
+          serverStatus: 'Active (M3U)',
+          expDate: null,
+          maxConnections: null,
+          m3uContent: rawText,
+          streams: [],
+          vodStreams: [],
+          series: [],
+        };
+      }
+    }
+  }
+
+  if (authRes.status === 401) {
+    throw new Error(
+      'Identifiants Xtream refusés (HTTP 401). Vérifiez l’identifiant, le mot de passe et la validité de votre abonnement.'
+    );
+  }
+  if (authRes.status === 403) {
+    throw new Error(
+      'Votre fournisseur bloque l’accès (HTTP 403) sur player_api.php et get.php malgré les profils Smarters / TiviMate / VLC / XCIPTV.'
+    );
+  }
+  if (authRes.status < 200 || authRes.status >= 300) {
+    throw new Error(`Le serveur Xtream a répondu par une erreur (HTTP ${authRes.status}).`);
+  }
+
+  const auth = authRes.data;
   if (!auth?.user_info || Number(auth.user_info.auth) === 0) {
     throw new Error('Identifiants Xtream Codes refusés par le serveur.');
   }
+
   // Films and series are read one category at a time: full libraries are too heavy for a Fire TV
   const byCategory = async (catAction: string, listAction: string, max: number) => {
     const cats = await rows({ action: catAction });
@@ -229,11 +386,36 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
   };
 }
 
-/** Direct to the provider in the Fire TV / Android app, through the web server in a browser. */
+/** Direct to the provider in the Fire TV / Android app (with cloud fallback on 403), through the server in a browser. */
 export async function xtreamRequest(action: XtreamAction, body: XtreamRequestBody): Promise<any> {
   const uaPreset = body.userAgentPreset || readStoredXtreamUaPreset();
-  if (isNativeApp()) return xtreamDirect(action, { ...body, userAgentPreset: uaPreset });
-  const res = await fetch(action === 'connect' ? '/api/xtream' : `/api/xtream/${action}`, {
+  const apiPath = action === 'connect' ? '/api/xtream' : `/api/xtream/${action}`;
+
+  if (isNativeApp()) {
+    try {
+      return await xtreamDirect(action, { ...body, userAgentPreset: uaPreset });
+    } catch (directErr) {
+      const msg = directErr instanceof Error ? directErr.message : '';
+      // Strategy 5: If Fire TV Java TLS fingerprint gets HTTP 403 from Cloudflare/WAF, try our cloud server relay
+      if (msg.includes('HTTP 403')) {
+        try {
+          const cloudRes = await fetch(resolveCastApiUrl(apiPath), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...body, userAgentPreset: uaPreset }),
+            signal: AbortSignal.timeout(18000),
+          });
+          const cloudData = await cloudRes.json().catch(() => null);
+          if (cloudRes.ok && cloudData) return cloudData;
+        } catch {
+          // Keep original direct error below
+        }
+      }
+      throw directErr;
+    }
+  }
+
+  const res = await fetch(apiPath, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...body, userAgentPreset: uaPreset }),
@@ -242,12 +424,11 @@ export async function xtreamRequest(action: XtreamAction, body: XtreamRequestBod
   if (!res.ok) {
     const message = String(data.error || 'Connexion Xtream Codes refusée.');
     if (message.includes('HTTP 403')) {
-      // Try direct browser fetch from the user's own IP (works if provider supports HTTPS/CORS)
       try {
         return await xtreamDirect(action, { ...body, userAgentPreset: uaPreset });
       } catch {
         throw new Error(
-          'Votre fournisseur bloque le serveur web cloud (HTTP 403). Installez l’APK Xalam Pro sur votre Fire TV pour vous connecter directement depuis votre connexion Wi-Fi.'
+          'Votre fournisseur bloque le serveur web cloud (HTTP 403). Installez la nouvelle version APK Xalam Pro sur votre Fire TV pour vous connecter directement depuis votre Wi-Fi.'
         );
       }
     }
@@ -292,47 +473,50 @@ export async function connectXtreamAccount(input: XtreamConnectInput): Promise<X
   const label = input.name?.trim() || `Xtream (${username})`;
   const creds = { serverUrl, username, password };
 
-  const mappedChannels: SportsChannel[] = (data.streams || []).map(
-    (
-      s: {
-        streamId: number;
-        name: string;
-        icon?: string;
-        epgId?: string;
-        categoryName?: string;
-        catchupDays?: number;
-      },
-      idx: number
-    ) => {
-      const groupTitle = s.categoryName?.trim() || undefined;
-      const probe = `${s.name} ${groupTitle || ''}`;
-      const category = classifyTvCategory(probe);
-      const sport = category === 'Sport' ? classifySport(probe) : undefined;
-      const { country, code } = classifyCountry(probe);
-      return {
-        id: `${sourceId}-${s.streamId || idx}`,
-        name: s.name,
-        shortCode: makeShortCode(s.name),
-        country,
-        countryCode: code,
-        category,
-        sport,
-        streamUrl: buildXtreamLiveStreamUrl(creds, s.streamId, 'm3u8'),
-        logoUrl: sanitizeSafeMediaUrl(s.icon),
-        backdropKey: pickBackdropKey(category, sport),
-        quality: /4K|UHD/i.test(s.name) ? '4K' : /1080|FHD/i.test(s.name) ? '1080p' : 'HD',
-        language: 'Multi',
-        isFreePublic: false,
-        catchupDays: s.catchupDays || 0,
-        tvgId: s.epgId || undefined,
-        groupTitle,
-        sourceId,
-        sourceName: label,
-        status: 'untested',
-        description: `${groupTitle || category} — Connecté via Xtream Codes`,
-      };
-    }
-  );
+  const mappedChannels: SportsChannel[] =
+    typeof data.m3uContent === 'string' && data.m3uContent.trim().length > 0
+      ? parseM3uPlaylist(data.m3uContent, { sourceId, sourceName: label, maxChannels: 2000 })
+      : (data.streams || []).map(
+          (
+            s: {
+              streamId: number;
+              name: string;
+              icon?: string;
+              epgId?: string;
+              categoryName?: string;
+              catchupDays?: number;
+            },
+            idx: number
+          ) => {
+            const groupTitle = s.categoryName?.trim() || undefined;
+            const probe = `${s.name} ${groupTitle || ''}`;
+            const category = classifyTvCategory(probe);
+            const sport = category === 'Sport' ? classifySport(probe) : undefined;
+            const { country, code } = classifyCountry(probe);
+            return {
+              id: `${sourceId}-${s.streamId || idx}`,
+              name: s.name,
+              shortCode: makeShortCode(s.name),
+              country,
+              countryCode: code,
+              category,
+              sport,
+              streamUrl: buildXtreamLiveStreamUrl(creds, s.streamId, 'm3u8'),
+              logoUrl: sanitizeSafeMediaUrl(s.icon),
+              backdropKey: pickBackdropKey(category, sport),
+              quality: /4K|UHD/i.test(s.name) ? '4K' : /1080|FHD/i.test(s.name) ? '1080p' : 'HD',
+              language: 'Multi',
+              isFreePublic: false,
+              catchupDays: s.catchupDays || 0,
+              tvgId: s.epgId || undefined,
+              groupTitle,
+              sourceId,
+              sourceName: label,
+              status: 'untested',
+              description: `${groupTitle || category} — Connecté via Xtream Codes`,
+            };
+          }
+        );
   const dedupedChannels = deduplicateChannels(mappedChannels);
 
   const mappedVodMovies: VodMovieItem[] = (data.vodStreams || []).map(

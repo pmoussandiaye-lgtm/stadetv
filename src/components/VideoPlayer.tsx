@@ -18,6 +18,7 @@ import {
   RotateCcw,
   RotateCw,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
   Star,
   Timer,
@@ -59,6 +60,7 @@ import {
   launchExternalAndroidPlayer,
   launchNativeExoPlayer,
   sanitizeDvrFilename,
+  setNativeImmersiveFullscreen,
   startNativeDvr,
   stopNativeDvr,
 } from '../utils/nativeAndroidBridge';
@@ -89,6 +91,7 @@ export interface VideoPlayerPlaybackState {
 export interface VideoPlayerHandle {
   togglePlay: () => void;
   toggleFullscreen: () => void;
+  exitFullscreen: () => void;
   toggleMute: () => void;
   setVolume: (vol: number) => void;
   seekBy: (deltaSeconds: number) => void;
@@ -163,7 +166,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
   const isMutedRef = useRef(false);
   const volumeRef = useRef(0.9);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [cssFullscreen, setCssFullscreen] = useState(false);
+  const isFullscreen = cssFullscreen || nativeFullscreen;
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [aspectMode, setAspectMode] = useState<AspectMode>('contain');
   const [playbackRate, setPlaybackRate] = useState(1);
   const [levels, setLevels] = useState<Array<{ index: number; label: string }>>([]);
@@ -743,9 +749,29 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [replayItem, onSaveReplayProgress, usingFallbackStream]);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const hasNativeFs = Boolean(document.fullscreenElement);
+      setNativeFullscreen(hasNativeFs);
+      if (!hasNativeFs) {
+        setCssFullscreen(false);
+        setNativeImmersiveFullscreen(false);
+      }
+    };
+    const onExitEvent = () => {
+      setCssFullscreen(false);
+      setMoreMenuOpen(false);
+      setNativeImmersiveFullscreen(false);
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('xalam:exit-fullscreen', onExitEvent);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('xalam:exit-fullscreen', onExitEvent);
+      setNativeImmersiveFullscreen(false);
+    };
   }, []);
 
   useEffect(() => {
@@ -944,17 +970,38 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     seekTo(Number(e.target.value));
   };
 
-  const toggleFullscreen = async () => {
-    const el = containerRef.current;
-    if (!el) return;
+  const exitFullscreen = async () => {
+    setCssFullscreen(false);
+    setMoreMenuOpen(false);
+    setNativeImmersiveFullscreen(false);
     try {
-      if (!document.fullscreenElement) {
-        await el.requestFullscreen();
-      } else {
+      if (document.fullscreenElement) {
         await document.exitFullscreen();
       }
     } catch {
-      // Fullscreen restricted
+      // Ignore fullscreen exit errors
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (isFullscreen) {
+      await exitFullscreen();
+      return;
+    }
+    // Dual-layer fullscreen: always expands to full viewport on Fire TV / Android WebView
+    // even when HTML5 requestFullscreen() is restricted by the WebView.
+    setCssFullscreen(true);
+    setMoreMenuOpen(false);
+    setNativeImmersiveFullscreen(true);
+    pokeOsd();
+    try {
+      if (!document.fullscreenElement && el.requestFullscreen) {
+        await el.requestFullscreen();
+      }
+    } catch {
+      // CSS viewport + Android immersive fullscreen remains active
     }
   };
 
@@ -1014,6 +1061,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     controlRef.current = {
       togglePlay,
       toggleFullscreen,
+      exitFullscreen,
       toggleMute,
       setVolume: handleVolumeChange,
       seekBy,
@@ -1097,16 +1145,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           : 'flex flex-col border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316]'
       }
     >
-      {/* 16:9 Studio Broadcast Monitor */}
+      {/* 16:9 Studio Broadcast Monitor (or Full-Viewport Fire TV Fullscreen) */}
       <div
         ref={containerRef}
+        data-testid="video-player-stage"
+        data-fullscreen={isFullscreen ? 'true' : 'false'}
         onMouseMove={pokeOsd}
         onTouchStart={pokeOsd}
         onFocusCapture={pokeOsd}
         className={
-          compactTv
-            ? 'relative w-full h-full bg-black overflow-hidden select-none'
-            : 'relative w-full aspect-video bg-black overflow-hidden select-none'
+          isFullscreen
+            ? 'fixed inset-0 z-[80] w-screen h-screen bg-black overflow-hidden select-none'
+            : compactTv
+              ? 'relative w-full h-full bg-black overflow-hidden select-none'
+              : 'relative w-full aspect-video bg-black overflow-hidden select-none'
         }
       >
         <img
@@ -1313,21 +1365,155 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </div>
               )}
 
-              {/* Transport + Tools Controls Directly Inside the Video Player */}
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                {/* Left: Core Media Transport */}
-                <div className="flex items-center gap-1 flex-wrap">
+              {/* Secondary Tools Popover (declutters main broadcast bar) */}
+              {moreMenuOpen && (
+                <div
+                  data-testid="player-options-popover"
+                  className="mb-2 p-2.5 bg-[#0D0F13]/95 border border-white/15 backdrop-blur-md flex flex-wrap items-center gap-1.5"
+                >
+                  {levels.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleCycleQuality}
+                      className="px-2.5 h-8 bg-white/10 hover:bg-white/20 text-white text-xs font-mono-num font-medium"
+                    >
+                      Qualité · {activeLevelLabel}
+                    </button>
+                  )}
+                  {audioTracks.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleCycleAudioTrack}
+                      className="px-2.5 h-8 bg-white/10 hover:bg-white/20 text-white text-xs font-medium max-w-[140px] truncate"
+                    >
+                      Audio · {activeAudioLabel}
+                    </button>
+                  )}
+                  {subtitleTracks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleCycleSubtitleTrack}
+                      className="px-2.5 h-8 bg-white/10 hover:bg-white/20 text-white text-xs font-medium max-w-[130px] truncate"
+                    >
+                      Sous-titres · {activeSubLabel}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleCyclePlaybackRate}
+                    className={`px-2.5 h-8 text-xs font-mono-num font-medium ${
+                      playbackRate !== 1 ? 'bg-[#D9381E] text-white' : 'bg-white/10 hover:bg-white/20 text-white'
+                    }`}
+                  >
+                    Vitesse · {playbackRate}x
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCycleSleepTimer}
+                    className={`px-2.5 h-8 text-xs font-mono-num font-medium inline-flex items-center gap-1.5 ${
+                      sleepRemainingSec > 0 ? 'bg-[#D9381E] text-white' : 'bg-white/10 hover:bg-white/20 text-white'
+                    }`}
+                  >
+                    <Timer className="w-3.5 h-3.5" />
+                    <span>{sleepRemainingSec > 0 ? `Veille · ${sleepLabel}` : 'Veille'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="player-dvr-rec-btn"
+                    onClick={handleToggleDvr}
+                    aria-pressed={dvrRecording}
+                    className={`px-2.5 h-8 text-xs font-mono-num font-semibold inline-flex items-center gap-1.5 ${
+                      dvrRecording ? 'bg-red-600 text-white animate-pulse' : 'bg-white/10 hover:bg-white/20 text-white'
+                    }`}
+                  >
+                    {dvrRecording ? (
+                      <>
+                        <Square className="w-3 h-3 fill-current" />
+                        <span>Stop {formatDvrDuration(dvrElapsedSec)}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Circle className="w-3 h-3 fill-red-500 text-red-500" />
+                        <span>Enregistrer</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="player-hw-decode-btn"
+                    onClick={handleOpenHardwareDecoder}
+                    className="px-2.5 h-8 bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    <span>ExoPlayer HW</span>
+                  </button>
+                  {onOpenCast && (
+                    <button
+                      type="button"
+                      data-testid="player-cast-tv-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenCast(videoRef.current?.currentTime || 0);
+                      }}
+                      className="px-2.5 h-8 bg-white/10 hover:bg-[#D9381E] text-white text-xs font-medium inline-flex items-center gap-1.5"
+                    >
+                      <Cast className="w-3.5 h-3.5" />
+                      <span>Cast TV</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="player-stats-osd-btn"
+                    onClick={() => setStatsOsdOpen((v) => !v)}
+                    aria-pressed={statsOsdOpen}
+                    className={`px-2.5 h-8 text-xs font-medium inline-flex items-center gap-1.5 ${
+                      statsOsdOpen ? 'bg-[#D9381E] text-white' : 'bg-white/10 hover:bg-white/20 text-white'
+                    }`}
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    <span>Infos flux</span>
+                  </button>
+                  {canPiP && (
+                    <button
+                      type="button"
+                      onClick={togglePiP}
+                      className="px-2.5 h-8 bg-white/10 hover:bg-white/20 text-white text-xs font-medium hidden sm:inline-flex items-center gap-1.5"
+                    >
+                      <PictureInPicture2 className="w-3.5 h-3.5" />
+                      <span>PiP</span>
+                    </button>
+                  )}
+                  {!replayItem && recallChannel && onRecallChannel && (
+                    <button
+                      type="button"
+                      data-testid="player-recall-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onRecallChannel();
+                      }}
+                      className="px-2.5 h-8 bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5 max-w-[180px] truncate"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-[#FF5A36] shrink-0" />
+                      <span className="truncate">{recallChannel.name}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Clean Single-Row Essential Controls */}
+              <div className="flex items-center justify-between gap-2">
+                {/* Left: Essential Transport & Volume */}
+                <div className="flex items-center gap-1.5">
                   {replayItem ? (
                     <button
                       type="button"
                       data-tv-zone="player"
                       data-tv-index={nextPlayerIndex()}
                       aria-label="Retour au direct"
-                      title="Retour au direct"
                       onClick={onExitReplay}
-                      className="px-2.5 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                      className="px-2.5 h-9 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
                     >
-                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <ChevronLeft className="w-4 h-4" />
                       <span>Direct</span>
                     </button>
                   ) : (
@@ -1338,24 +1524,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       onClick={onPrevChannel}
                       aria-label="Chaîne précédente"
                       title="Chaîne précédente"
-                      className="w-9 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white inline-flex items-center justify-center shrink-0 transition-colors"
+                      className="w-9 h-9 bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center shrink-0 transition-colors"
                     >
                       <ChevronLeft className="w-4 h-4" />
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    data-tv-zone="player"
-                    data-tv-index={nextPlayerIndex()}
-                    onClick={() => seekBy(-15)}
-                    aria-label="Reculer de 15 secondes"
-                    title="Reculer de 15 secondes"
-                    className="px-2 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white text-xs font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>15s</span>
-                  </button>
+                  {replayItem && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={() => seekBy(-15)}
+                      aria-label="Reculer de 15 secondes"
+                      className="px-2 h-9 bg-white/10 hover:bg-white/20 text-white text-xs font-mono-num inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>15s</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1371,14 +1558,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           ? 'Mettre en pause'
                           : 'Lire'
                     }
-                    title={
-                      playerState === 'error'
-                        ? 'Réessayer'
-                        : isPlaying
-                          ? 'Mettre en pause'
-                          : 'Lire'
-                    }
-                    className="px-3 h-9 bg-white/20 hover:bg-white/30 border border-white/30 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    className="px-3.5 h-9 bg-white/20 hover:bg-white/30 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                   >
                     {playerState === 'error' ? (
                       <>
@@ -1398,20 +1578,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    data-tv-zone="player"
-                    data-tv-index={nextPlayerIndex()}
-                    onClick={() => seekBy(15)}
-                    aria-label="Avancer de 15 secondes"
-                    title="Avancer de 15 secondes"
-                    className="px-2 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white text-xs font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" />
-                    <span>15s</span>
-                  </button>
-
-                  {!replayItem && (
+                  {replayItem ? (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      onClick={() => seekBy(15)}
+                      aria-label="Avancer de 15 secondes"
+                      className="px-2 h-9 bg-white/10 hover:bg-white/20 text-white text-xs font-mono-num inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      <span>15s</span>
+                    </button>
+                  ) : (
                     <button
                       type="button"
                       data-tv-zone="player"
@@ -1419,37 +1598,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       onClick={onNextChannel}
                       aria-label="Chaîne suivante"
                       title="Chaîne suivante"
-                      className="w-9 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white inline-flex items-center justify-center shrink-0 transition-colors"
+                      className="w-9 h-9 bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center shrink-0 transition-colors"
                     >
                       <ChevronRight className="w-4 h-4" />
                     </button>
                   )}
 
-                  {!replayItem && recallChannel && onRecallChannel && (
-                    <button
-                      type="button"
-                      data-tv-zone="player"
-                      data-tv-index={nextPlayerIndex()}
-                      data-testid="player-recall-btn"
-                      onClick={onRecallChannel}
-                      aria-label={`Revenir sur ${recallChannel.name}`}
-                      title={`Recall : ${recallChannel.name}`}
-                      className="px-2 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
-                    >
-                      <ArrowLeftRight className="w-3.5 h-3.5 text-[#FF5A36]" />
-                      <span className="hidden lg:inline max-w-[92px] truncate">{recallChannel.name}</span>
-                    </button>
-                  )}
-
-                  <div className="inline-flex items-center gap-1.5 pl-0.5">
+                  <div className="inline-flex items-center gap-1.5 pl-1">
                     <button
                       type="button"
                       data-tv-zone="player"
                       data-tv-index={nextPlayerIndex()}
                       onClick={toggleMute}
                       aria-label={isMuted ? 'Activer le son' : 'Couper le son'}
-                      title={isMuted ? 'Activer le son' : 'Couper le son'}
-                      className="w-9 h-9 bg-black/60 hover:bg-white/20 border border-white/15 text-white inline-flex items-center justify-center shrink-0 transition-colors"
+                      className="w-9 h-9 bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center shrink-0 transition-colors"
                     >
                       {isMuted ? (
                         <VolumeX className="w-4 h-4 text-[#F04E32]" />
@@ -1457,7 +1619,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         <Volume2 className="w-4 h-4" />
                       )}
                     </button>
-
                     <input
                       type="range"
                       tabIndex={-1}
@@ -1467,196 +1628,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       step={0.05}
                       value={isMuted ? 0 : volume}
                       onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                      className="hidden sm:block w-16 xl:w-20 h-1 accent-[#D9381E] cursor-pointer"
+                      className="hidden sm:block w-16 md:w-20 h-1 accent-[#D9381E] cursor-pointer"
                     />
                   </div>
                 </div>
 
-                {/* Right: Video & Audio Tools + Fullscreen */}
-                <div className="flex items-center gap-1 flex-wrap">
+                {/* Right: Aspect Ratio, Favorite, Options, Fullscreen */}
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     data-tv-zone="player"
                     data-tv-index={nextPlayerIndex()}
+                    data-testid="player-aspect-btn"
                     onClick={cycleAspect}
                     aria-label="Changer le format d’image"
-                    title="Format d’image"
-                    className="px-2 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 text-[11px] font-mono-num font-semibold whitespace-nowrap transition-colors"
+                    title="Format d’image (16:9 / Remplir / Zoom)"
+                    className="px-2.5 h-9 bg-white/10 hover:bg-white/20 text-white text-xs font-mono-num font-semibold whitespace-nowrap transition-colors"
                   >
                     {formatAspectLabel(aspectMode)}
                   </button>
-
-                  {levels.length > 0 && (
-                    <button
-                      type="button"
-                      data-tv-zone="player"
-                      data-tv-index={nextPlayerIndex()}
-                      onClick={handleCycleQuality}
-                      aria-label="Changer la qualité vidéo"
-                      title="Qualité vidéo"
-                      className="px-2 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 text-[11px] font-mono-num font-semibold whitespace-nowrap transition-colors"
-                    >
-                      {activeLevelLabel}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    data-tv-zone="player"
-                    data-tv-index={nextPlayerIndex()}
-                    onClick={handleCyclePlaybackRate}
-                    aria-label="Changer la vitesse de lecture"
-                    title="Vitesse de lecture"
-                    className={`px-2 h-8 border text-[11px] font-mono-num font-semibold whitespace-nowrap transition-colors ${
-                      playbackRate !== 1
-                        ? 'border-[#D9381E] bg-[#D9381E]/30 text-white'
-                        : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
-                    }`}
-                  >
-                    {playbackRate}x
-                  </button>
-
-                  {audioTracks.length > 1 && (
-                    <button
-                      type="button"
-                      data-tv-zone="player"
-                      data-tv-index={nextPlayerIndex()}
-                      onClick={handleCycleAudioTrack}
-                      aria-label="Changer la piste audio"
-                      title="Piste audio"
-                      className="px-2 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 text-[11px] font-semibold whitespace-nowrap max-w-[100px] truncate transition-colors"
-                    >
-                      {activeAudioLabel}
-                    </button>
-                  )}
-
-                  {subtitleTracks.length > 0 && (
-                    <button
-                      type="button"
-                      data-tv-zone="player"
-                      data-tv-index={nextPlayerIndex()}
-                      onClick={handleCycleSubtitleTrack}
-                      aria-label="Changer les sous-titres"
-                      title="Sous-titres"
-                      className="px-2 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 text-[11px] font-semibold whitespace-nowrap max-w-[90px] truncate transition-colors"
-                    >
-                      {activeSubLabel}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    data-tv-zone="player"
-                    data-tv-index={nextPlayerIndex()}
-                    onClick={handleCycleSleepTimer}
-                    aria-label="Minuterie de veille"
-                    title="Minuterie de veille"
-                    className={`px-2 h-8 border text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
-                      sleepRemainingSec > 0
-                        ? 'border-[#D9381E] bg-[#D9381E]/30 text-white'
-                        : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
-                    }`}
-                  >
-                    <Timer className="w-3 h-3" />
-                    <span>{sleepLabel}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-tv-zone="player"
-                    data-tv-index={nextPlayerIndex()}
-                    data-testid="player-dvr-rec-btn"
-                    onClick={handleToggleDvr}
-                    aria-pressed={dvrRecording}
-                    aria-label={dvrRecording ? 'Arrêter l’enregistrement DVR' : 'Enregistrer (DVR)'}
-                    title={
-                      dvrRecording
-                        ? 'Arrêter l’enregistrement DVR'
-                        : 'Enregistrer la chaîne en DVR (USB / NAS / Local)'
-                    }
-                    className={`px-2 h-8 border text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
-                      dvrRecording
-                        ? 'border-red-500 bg-red-600 text-white animate-pulse'
-                        : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
-                    }`}
-                  >
-                    {dvrRecording ? (
-                      <>
-                        <Square className="w-2.5 h-2.5 fill-current" />
-                        <span>{formatDvrDuration(dvrElapsedSec)}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Circle className="w-2.5 h-2.5 fill-red-500 text-red-500" />
-                        <span>REC</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-tv-zone="player"
-                    data-tv-index={nextPlayerIndex()}
-                    data-testid="player-hw-decode-btn"
-                    onClick={handleOpenHardwareDecoder}
-                    aria-label="Ouvrir avec le décodeur matériel ExoPlayer APK"
-                    title={
-                      proSettings.decoderMode === 'apk_external'
-                        ? 'Ouvrir dans VLC / MX Player (APK)'
-                        : 'Ouvrir dans ExoPlayer Matériel Media3 (APK)'
-                    }
-                    className="px-2 h-8 border border-white/15 bg-black/60 hover:bg-white/20 text-white/90 text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
-                  >
-                    <Cpu className="w-3 h-3" />
-                    <span>HW</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-tv-zone="player"
-                    data-tv-index={nextPlayerIndex()}
-                    data-testid="player-stats-osd-btn"
-                    onClick={() => setStatsOsdOpen((v) => !v)}
-                    aria-pressed={statsOsdOpen}
-                    aria-label="Afficher les informations techniques du flux"
-                    title="Info technique du flux (résolution, débit, tampon)"
-                    className={`w-8 h-8 border inline-flex items-center justify-center shrink-0 transition-colors ${
-                      statsOsdOpen
-                        ? 'border-[#D9381E] bg-[#D9381E]/30 text-white'
-                        : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
-                    }`}
-                  >
-                    <Activity className="w-3.5 h-3.5" />
-                  </button>
-
-                  {onOpenCast && (
-                    <button
-                      type="button"
-                      data-tv-zone="player"
-                      data-tv-index={nextPlayerIndex()}
-                      data-testid="player-cast-tv-btn"
-                      onClick={() => onOpenCast(videoRef.current?.currentTime || 0)}
-                      aria-label="Envoyer cette vidéo sur ma TV (Xalam Cast)"
-                      title="Xalam Cast · Envoyer sur la TV"
-                      className="w-8 h-8 border border-white/15 bg-black/60 hover:bg-[#D9381E] hover:border-[#D9381E] text-white/90 inline-flex items-center justify-center shrink-0 transition-colors"
-                    >
-                      <Cast className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-
-                  {canPiP && (
-                    <button
-                      type="button"
-                      data-tv-zone="player"
-                      data-tv-index={nextPlayerIndex()}
-                      onClick={togglePiP}
-                      aria-label="Mode Image dans l’image"
-                      title="Image dans l’image"
-                      className="w-8 h-8 bg-black/60 hover:bg-white/20 border border-white/15 text-white/90 hidden sm:inline-flex items-center justify-center shrink-0 transition-colors"
-                    >
-                      <PictureInPicture2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
 
                   {!replayItem && channel && (
                     <button
@@ -1666,14 +1656,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       onClick={() => onToggleFavorite(channel.id)}
                       aria-pressed={isFavorite}
                       aria-label={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-                      title={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-                      className={`w-8 h-8 border inline-flex items-center justify-center shrink-0 transition-colors ${
+                      className={`w-9 h-9 inline-flex items-center justify-center shrink-0 transition-colors ${
                         isFavorite
-                          ? 'border-amber-400/80 bg-amber-500/25 text-amber-300'
-                          : 'border-white/15 bg-black/60 hover:bg-white/20 text-white/90'
+                          ? 'bg-amber-500/25 text-amber-300'
+                          : 'bg-white/10 hover:bg-white/20 text-white'
                       }`}
                     >
-                      <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
+                      <Star className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
                     </button>
                   )}
 
@@ -1681,19 +1670,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     type="button"
                     data-tv-zone="player"
                     data-tv-index={nextPlayerIndex()}
+                    data-testid="player-options-btn"
+                    onClick={() => setMoreMenuOpen((v) => !v)}
+                    aria-expanded={moreMenuOpen}
+                    aria-label="Options du lecteur"
+                    className={`px-2.5 h-9 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                      moreMenuOpen || dvrRecording
+                        ? 'bg-white/25 text-white'
+                        : 'bg-white/10 hover:bg-white/20 text-white/90'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Options</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-tv-zone="player"
+                    data-tv-index={nextPlayerIndex()}
+                    data-testid="player-fullscreen-btn"
                     onClick={toggleFullscreen}
                     aria-label={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
                     title={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
-                    className="px-2.5 h-8 bg-[#D9381E] hover:bg-[#b82d16] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                    className="px-3.5 h-9 bg-[#D9381E] hover:bg-[#b82d16] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
                   >
                     {isFullscreen ? (
-                      <Minimize className="w-3.5 h-3.5" />
+                      <Minimize className="w-4 h-4" />
                     ) : (
-                      <Maximize className="w-3.5 h-3.5" />
+                      <Maximize className="w-4 h-4" />
                     )}
-                    <span className="hidden xl:inline">
-                      {isFullscreen ? 'Réduire' : 'Plein écran'}
-                    </span>
+                    <span>{isFullscreen ? 'Réduire' : 'Plein écran'}</span>
                   </button>
                 </div>
               </div>

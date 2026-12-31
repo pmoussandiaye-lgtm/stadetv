@@ -599,37 +599,36 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
           />
         </div>
 
-        {/* Slim 1-Line Broadcast Info & EPG Footer (all controls live directly inside the VideoPlayer) */}
+        {/* Slim 1-Line Broadcast Info Footer */}
         <div
           data-testid="tv-channel-info-bar"
-          className="shrink-0 border-t border-[#22252A] bg-[#111316] px-3 py-2 flex items-center justify-between gap-3 min-h-[44px]"
+          className="shrink-0 border-t border-[#1C1F26] bg-[#0D0F13] px-4 py-2 flex items-center justify-between gap-3 min-h-[42px]"
         >
-          <div className="flex items-baseline gap-2 min-w-0 flex-1">
+          <div className="flex items-baseline gap-2.5 min-w-0 flex-1">
             <span className="font-mono-num text-xs font-bold text-[#F04E32] shrink-0">
               {activeReplay ? 'VOD' : chNum}
             </span>
-            <h1 className="font-display text-base sm:text-lg font-semibold uppercase tracking-wide text-[#F3F2EE] truncate">
+            <h1 className="font-display text-base font-semibold uppercase tracking-wide text-[#F3F2EE] truncate">
               {activeReplay
                 ? activeReplay.title
                 : activeChannel?.name || 'Sélectionnez une chaîne'}
             </h1>
             {activeReplay ? (
-              <span className="hidden md:inline text-[11px] text-[#9699A0] truncate">
-                · {activeReplay.competition} · {activeReplay.durationMinutes} min
+              <span className="hidden md:inline text-xs text-[#8E929B] truncate">
+                · {activeReplay.competition}
               </span>
             ) : (
               activeChannel && (
-                <span className="hidden md:inline text-[11px] text-[#9699A0] truncate">
-                  · {activeChannel.category} · {activeChannel.country} ·{' '}
-                  <span className="font-mono-num">{activeChannel.quality}</span>
+                <span className="hidden md:inline text-xs text-[#8E929B] truncate">
+                  · {activeChannel.country} · <span className="font-mono-num">{activeChannel.quality}</span>
                 </span>
               )
             )}
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0 max-w-[48%]">
+          <div className="flex items-center gap-2.5 shrink-0 max-w-[45%]">
             {(currentProgram || nextProgram || (activeXtreamExpLabel && catalogMode === 'xtream_only')) && (
-              <span className="hidden lg:inline text-[11px] text-[#9699A0] truncate">
+              <span className="hidden lg:inline text-xs text-[#8E929B] truncate">
                 {currentProgram
                   ? `${currentProgram.title} (${formatHourMinute(currentProgram.startIso)}–${formatHourMinute(currentProgram.endIso)})`
                   : nextProgram
@@ -643,16 +642,12 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                 type="button"
                 disabled={isRefreshingXtream}
                 onClick={onRefreshXtream}
-                className="px-2.5 h-7 border border-[#2C3038] bg-[#181B21] hover:bg-[#22262F] text-[#D2D5DC] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors disabled:opacity-60"
+                className="px-2.5 h-7 bg-white/10 hover:bg-white/15 text-[#E5E7EB] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60"
               >
                 <RefreshCw className={`w-3 h-3 ${isRefreshingXtream ? 'animate-spin' : ''}`} />
                 <span>Actualiser</span>
               </button>
             )}
-
-            <span className="hidden xl:inline text-[10px] font-mono-num text-[#7E828C] whitespace-nowrap">
-              Haut/Bas Liste · Gauche {browseMode === 'country' ? 'Pays' : secondaryModeLabel} · Droite Lecteur
-            </span>
           </div>
         </div>
       </section>

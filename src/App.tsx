@@ -996,10 +996,15 @@ export default function App() {
       return true;
     }
 
+    const isStageFullscreen = Boolean(
+      document.fullscreenElement ||
+        document.querySelector('[data-testid="video-player-stage"][data-fullscreen="true"]')
+    );
+
     const action = computeBackNavigationAction({
       showWelcomeScreen,
       hasZapDigits: Boolean(zapDigits),
-      isFullscreen: Boolean(document.fullscreenElement),
+      isFullscreen: isStageFullscreen,
       hasOpenModal:
         sourcesModalOpen ||
         settingsModalOpen ||
@@ -1018,7 +1023,10 @@ export default function App() {
         setZapDigits('');
         return true;
       case 'exit_fullscreen':
-        document.exitFullscreen().catch(() => {});
+        window.dispatchEvent(new Event('xalam:exit-fullscreen'));
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
         return true;
       case 'close_modal':
         if (appUpdateModalOpen) setAppUpdateModalOpen(false);
@@ -1286,11 +1294,16 @@ export default function App() {
         return;
       }
 
+      const isStageFullscreen = Boolean(
+        document.fullscreenElement ||
+          document.querySelector('[data-testid="video-player-stage"][data-fullscreen="true"]')
+      );
+
       // 2. WelcomeScreen or non-live TV views: deterministic 2D spatial D-pad navigation
       if (
         arrowDir &&
         tvMode &&
-        !document.fullscreenElement &&
+        !isStageFullscreen &&
         (showWelcomeScreen || section !== 'live')
       ) {
         if (shouldAllowSpatialArrow(activeEl, normalizedArrowKey)) {
@@ -1301,6 +1314,29 @@ export default function App() {
       }
 
       if (showWelcomeScreen || isTyping || sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open || castModalOpen || watchOpen) return;
+
+      // Fullscreen TV remote shortcuts: Up/Down zaps channels, Left/Right moves across player buttons
+      if (isStageFullscreen && section === 'live' && arrowDir) {
+        if (arrowDir === 'up' || arrowDir === 'down') {
+          e.preventDefault();
+          zapChannel(arrowDir === 'down' ? 1 : -1);
+          return;
+        }
+        const playerButtons = Array.from(
+          document.querySelectorAll<HTMLElement>('[data-tv-zone="player"]')
+        );
+        if (playerButtons.length > 0) {
+          e.preventDefault();
+          const curIdx = activeEl ? playerButtons.indexOf(activeEl) : -1;
+          const nextIdx =
+            curIdx === -1
+              ? playerButtons.length - 1
+              : (curIdx + (arrowDir === 'right' ? 1 : -1) + playerButtons.length) %
+                playerButtons.length;
+          playerButtons[nextIdx].focus({ preventScroll: true });
+          return;
+        }
+      }
 
       if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (recallChannel) {
@@ -1332,7 +1368,7 @@ export default function App() {
       if (
         tvMode &&
         section === 'live' &&
-        !document.fullscreenElement &&
+        !isStageFullscreen &&
         arrowDir
       ) {
         const counts = {
@@ -2150,8 +2186,8 @@ export default function App() {
       >
       <OfflineIndicator />
 
-      <header className="h-[52px] shrink-0 sticky top-0 z-30 border-b border-[#22252A] bg-[#0B0D10] text-[#F3F2EE]">
-        <div className="h-full w-full px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
+      <header className="h-[52px] shrink-0 sticky top-0 z-30 border-b border-[#1C1F26] bg-[#0A0C0F] text-[#F3F2EE]">
+        <div className="h-full w-full px-4 flex items-center justify-between gap-4">
           <span className="font-display text-lg sm:text-xl font-bold uppercase tracking-wider text-[#F3F2EE] whitespace-nowrap shrink-0 inline-flex items-center gap-2">
             <XalamBrandMark className="w-5 h-5 shrink-0" />
             <span className="inline-flex items-baseline gap-1">
@@ -2160,7 +2196,7 @@ export default function App() {
             </span>
           </span>
 
-          <nav aria-label="Navigation TV" className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto thin-scrollbar">
+          <nav aria-label="Navigation TV" className="flex items-center gap-1 overflow-x-auto thin-scrollbar h-full">
             {tvNavItems.map((item, idx) => {
               const active = section === item.id;
               return (
@@ -2171,10 +2207,10 @@ export default function App() {
                   data-tv-index={idx}
                   onClick={() => handleNavigateSection(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`px-2.5 sm:px-3.5 h-9 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  className={`px-3 h-full text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
                     active
-                      ? 'border-[#D9381E] bg-[#D9381E] text-white'
-                      : 'border-transparent bg-[#15181E] text-[#C8CBD2] hover:text-white'
+                      ? 'border-[#D9381E] text-white'
+                      : 'border-transparent text-[#9BA0AB] hover:text-white'
                   }`}
                 >
                   <span>{item.label}</span>
@@ -2186,16 +2222,18 @@ export default function App() {
             })}
           </nav>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               data-tv-zone="nav"
               data-tv-index={tvNavItems.length}
               onClick={() => setShowWelcomeScreen(true)}
-              className={`px-2.5 sm:px-3 h-9 border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              aria-label={catalogMode === 'xtream_only' ? 'Xtream seul' : 'Accueil'}
+              title={catalogMode === 'xtream_only' ? 'Xtream seul' : 'Accueil'}
+              className={`px-2.5 h-8 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 catalogMode === 'xtream_only'
-                  ? 'border-[#D9381E]/70 bg-[#D9381E]/15 text-[#F04E32]'
-                  : 'border-[#2A2D34] bg-[#15181E] text-[#E5E7EB] hover:text-white'
+                  ? 'bg-[#D9381E]/15 text-[#FF5A36]'
+                  : 'text-[#B5B9C2] hover:bg-white/10 hover:text-white'
               }`}
             >
               {catalogMode === 'xtream_only' ? (
@@ -2203,7 +2241,7 @@ export default function App() {
               ) : (
                 <Home className="w-3.5 h-3.5" />
               )}
-              <span className="hidden sm:inline">{catalogMode === 'xtream_only' ? 'Xtream seul' : 'Accueil'}</span>
+              <span className="hidden lg:inline">{catalogMode === 'xtream_only' ? 'Xtream' : 'Accueil'}</span>
             </button>
 
             <button
@@ -2211,10 +2249,12 @@ export default function App() {
               data-tv-zone="nav"
               data-tv-index={tvNavItems.length + 1}
               onClick={handleOpenSourcesModal}
-              className="px-2.5 sm:px-3 h-9 border border-[#2A2D34] bg-[#15181E] text-[#E5E7EB] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              aria-label="Sources"
+              title="Sources IPTV & Xtream"
+              className="px-2.5 h-8 text-[#B5B9C2] hover:bg-white/10 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sources</span>
+              <span className="hidden lg:inline">Sources</span>
             </button>
 
             <button
@@ -2228,14 +2268,14 @@ export default function App() {
               }}
               aria-label="Ouvrir Xalam Cast (Téléphone vers TV)"
               title="Xalam Cast · Téléphone vers TV"
-              className={`px-2.5 sm:px-3 h-9 border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`px-2.5 h-8 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 cast.role !== 'idle' && cast.connectionStatus === 'connected'
-                  ? 'border-[#D9381E] bg-[#D9381E]/20 text-[#FF5A36]'
-                  : 'border-[#2A2D34] bg-[#15181E] text-[#E5E7EB] hover:text-white'
+                  ? 'bg-[#D9381E]/20 text-[#FF5A36]'
+                  : 'text-[#B5B9C2] hover:bg-white/10 hover:text-white'
               }`}
             >
               <Cast className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">
+              <span className="hidden sm:inline">
                 {cast.role !== 'idle' && cast.roomCode ? `Cast ${cast.roomCode}` : 'Cast TV'}
               </span>
             </button>
@@ -2248,10 +2288,10 @@ export default function App() {
               onClick={openWatchTogether}
               aria-label="Regarder ensemble à distance"
               title="Regarder ensemble à distance"
-              className="px-2.5 sm:px-3 h-9 border border-[#2A2D34] bg-[#15181E] text-[#E5E7EB] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              className="px-2.5 h-8 text-[#B5B9C2] hover:bg-white/10 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Users className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Ensemble</span>
+              <span className="hidden xl:inline">Ensemble</span>
             </button>
 
             <button
@@ -2261,11 +2301,11 @@ export default function App() {
               data-testid="open-settings-btn"
               onClick={() => setSettingsModalOpen(true)}
               aria-label="Ouvrir les paramètres Xalam Pro"
-              title="Paramètres du lecteur"
-              className="px-2.5 sm:px-3 h-9 border border-[#2A2D34] bg-[#15181E] text-[#E5E7EB] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              title="Paramètres"
+              className="px-2.5 h-8 text-[#B5B9C2] hover:bg-white/10 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Settings className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Paramètres</span>
+              <span className="hidden xl:inline">Paramètres</span>
             </button>
           </div>
         </div>

@@ -124,10 +124,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     }
   };
 
+  const hasConfiguredPromo = Boolean(
+    promoShowcase.enabled &&
+      promoShowcase.apps.some((app) => app.enabled && app.url.trim().length > 0)
+  );
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#F3F2EE] dark:bg-[#08090B] text-[#121316] dark:text-[#F3F2EE]">
-      <header className="h-12 border-b border-[#DDDCD5] dark:border-[#22252A] bg-white/95 dark:bg-[#08090B]/95">
-        <div className="h-full max-w-4xl mx-auto px-4 sm:px-5 flex items-center justify-between gap-4">
+    <div className="min-h-screen flex flex-col bg-[#F5F4F0] dark:bg-[#090B0E] text-[#121316] dark:text-[#F3F2EE]">
+      <header className="h-14 border-b border-[#E4E2DB] dark:border-[#1B1E24] bg-white/90 dark:bg-[#090B0E]/90">
+        <div className="h-full max-w-4xl mx-auto px-5 flex items-center justify-between gap-4">
           <span className="font-display text-xl font-bold uppercase tracking-wider text-[#121316] dark:text-[#F3F2EE] whitespace-nowrap shrink-0 inline-flex items-center gap-2">
             <XalamBrandMark className="w-5 h-5 shrink-0" />
             <span className="inline-flex items-baseline gap-1">
@@ -136,19 +141,19 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             </span>
           </span>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               data-testid="welcome-open-cast-btn"
               onClick={onOpenCast}
               aria-label="Cast TV"
-              className={`px-2.5 h-8 border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`px-3 h-9 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 castActive
-                  ? 'border-[#D9381E] bg-[#D9381E]/15 text-[#D9381E] dark:text-[#FF5A36]'
-                  : 'border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] text-[#121316] dark:text-[#E5E7EB] hover:border-[#D9381E]'
+                  ? 'bg-[#D9381E]/15 text-[#D9381E] dark:text-[#FF5A36]'
+                  : 'text-[#4B4E56] dark:text-[#B5B9C2] hover:bg-black/5 dark:hover:bg-white/10'
               }`}
             >
-              <Cast className="w-3.5 h-3.5" />
+              <Cast className="w-4 h-4" />
               <span className="hidden sm:inline">{castActive && castRoomCode ? `Cast ${castRoomCode}` : 'Cast TV'}</span>
             </button>
             <button
@@ -157,108 +162,83 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               onClick={onOpenWatch}
               aria-label="Regarder ensemble à distance"
               title="Regarder ensemble à distance"
-              className="px-2.5 h-8 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] text-xs font-medium text-[#121316] dark:text-[#E5E7EB] hover:border-[#D9381E] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              className="px-3 h-9 text-xs font-medium text-[#4B4E56] dark:text-[#B5B9C2] hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <Users className="w-3.5 h-3.5" />
+              <Users className="w-4 h-4" />
               <span className="hidden sm:inline">Ensemble</span>
             </button>
             <button
               type="button"
               onClick={onOpenSettings}
               aria-label="Paramètres"
-              className="px-2.5 h-8 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] text-xs font-medium text-[#121316] dark:text-[#E5E7EB] hover:border-[#D9381E] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              className="px-3 h-9 text-xs font-medium text-[#4B4E56] dark:text-[#B5B9C2] hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <Settings className="w-3.5 h-3.5" />
+              <Settings className="w-4 h-4" />
               <span className="hidden sm:inline">Paramètres</span>
             </button>
             <button
               type="button"
               onClick={onCycleTheme}
+              aria-label="Changer le thème"
               title="Basculer le thème (Auto / Sombre / Clair)"
-              className="px-2.5 h-8 border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#14171C] text-xs font-medium text-[#121316] dark:text-[#E5E7EB] hover:bg-[#ECEAE3] dark:hover:bg-[#1E222A] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              className="w-9 h-9 text-[#4B4E56] dark:text-[#B5B9C2] hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center justify-center transition-colors"
             >
               {themeMode === 'dark' ? (
-                <Moon className="w-3.5 h-3.5 text-[#D9381E]" />
+                <Moon className="w-4 h-4 text-[#D9381E]" />
               ) : themeMode === 'light' ? (
-                <Sun className="w-3.5 h-3.5 text-amber-600" />
+                <Sun className="w-4 h-4 text-amber-600" />
               ) : (
-                <Monitor className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <Monitor className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               )}
-              <span className="hidden sm:inline">{themeMode === 'auto' ? 'Auto' : themeMode === 'dark' ? 'Sombre' : 'Clair'}</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-4xl mx-auto px-4 sm:px-5 py-4 sm:py-5 flex flex-col justify-center">
-        <div className="mb-4 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-          <div>
-            <p className="text-[11px] font-mono-num text-[#5C5F66] dark:text-[#9699A0] tracking-wide mb-0.5">
-              Sénégal · Afrique · Europe · Direct &amp; VOD
-            </p>
-            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#121316] dark:text-[#F3F2EE] leading-none">
-              Na ga def !
-            </h1>
-          </div>
-          <p className="text-xs sm:text-sm text-[#5C5F66] dark:text-[#A4A8B1] sm:max-w-md sm:text-right leading-snug">
-            Ouvrez Xalam Pro avec les chaînes intégrées de l’application ou uniquement votre code Xtream Codes.
+      <main className="flex-1 w-full max-w-4xl mx-auto px-5 py-6 sm:py-8 flex flex-col justify-center">
+        <div className="mb-6">
+          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#121316] dark:text-[#F3F2EE] leading-none">
+            Na ga def !
+          </h1>
+          <p className="mt-1.5 text-sm text-[#5C5F66] dark:text-[#9699A0]">
+            Choisissez votre mode de visionnage.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-stretch">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
           {/* Option 1: App built-in catalog */}
           <section
             aria-labelledby="welcome-app-title"
-            className="flex flex-col justify-between bg-white dark:bg-[#111316] border border-[#DDDCD5] dark:border-[#242830] p-4"
+            className="flex flex-col justify-between bg-white dark:bg-[#111419] border border-[#E2E0D8] dark:border-[#1E222A] p-6"
           >
             <div>
-              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#ECEAE3] dark:border-[#1E2128]">
-                <span className="font-mono-num text-[11px] font-semibold text-[#D9381E]">
-                  01. Catalogue complet
-                </span>
-                <Radio className="w-3.5 h-3.5 text-[#D9381E]" aria-hidden="true" />
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#D9381E]">
+                <Radio className="w-4 h-4" aria-hidden="true" />
+                <span>Accès direct gratuit</span>
               </div>
 
               <h2
                 id="welcome-app-title"
-                className="mt-3 font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#121316] dark:text-[#F3F2EE]"
+                className="mt-3 font-display text-2xl font-semibold tracking-tight text-[#121316] dark:text-[#F3F2EE]"
               >
-                Données de l’application
+                Chaînes de l’application
               </h2>
-              <p className="mt-1 text-xs text-[#5C5F66] dark:text-[#9EA2AC] leading-snug">
-                Accédez directement aux chaînes gratuites vérifiées, aux matchs en direct, au multi-écran et au catalogue VOD intégré.
+              <p className="mt-2 text-sm text-[#5C5F66] dark:text-[#9EA2AC] leading-relaxed">
+                Regardez directement les chaînes TV classées par pays (Sénégal, Afrique, France, Sport, Info) ainsi que les films et séries gratuits.
               </p>
-
-              <dl className="mt-3.5 grid grid-cols-3 gap-2 py-2.5 border-y border-[#ECEAE3] dark:border-[#1E2128]">
-                <div>
-                  <dt className="text-[11px] text-[#5C5F66] dark:text-[#9699A0]">Direct</dt>
-                  <dd className="mt-0.5 font-mono-num text-xs font-semibold text-[#121316] dark:text-[#F3F2EE]">
-                    {builtinChannelCount} chaînes
-                  </dd>
-                </div>
-                <div className="border-x border-[#ECEAE3] dark:border-[#1E2128] px-2">
-                  <dt className="text-[11px] text-[#5C5F66] dark:text-[#9699A0]">Bouquets</dt>
-                  <dd className="mt-0.5 text-xs font-medium text-[#121316] dark:text-[#F3F2EE] truncate">
-                    SN · Sport · Info
-                  </dd>
-                </div>
-                <div className="pl-1">
-                  <dt className="text-[11px] text-[#5C5F66] dark:text-[#9699A0]">VOD</dt>
-                  <dd className="mt-0.5 font-mono-num text-xs font-semibold text-[#121316] dark:text-[#F3F2EE]">
-                    {builtinVodCount} titres
-                  </dd>
-                </div>
-              </dl>
+              <p className="mt-4 text-xs font-mono-num text-[#747882] dark:text-[#8A8F9A]">
+                {builtinChannelCount} chaînes en direct · {builtinVodCount} titres VOD
+              </p>
             </div>
 
-            <div className="mt-4">
+            <div className="mt-6">
               <button
                 ref={!hasSavedXtream ? primaryTvButtonRef : undefined}
                 type="button"
                 onClick={() => onEnterAppCatalog(rememberChoice)}
-                className="w-full h-10 px-4 bg-[#D9381E] hover:bg-[#B82D16] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                className="w-full h-11 px-4 bg-[#D9381E] hover:bg-[#B82D16] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
               >
-                <span>Ouvrir avec l’application</span>
+                <span>Regarder la TV</span>
                 <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
             </div>
@@ -267,24 +247,22 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           {/* Option 2: Xtream Codes Only */}
           <section
             aria-labelledby="welcome-xtream-title"
-            className="flex flex-col justify-between bg-white dark:bg-[#111316] border border-[#DDDCD5] dark:border-[#242830] p-4"
+            className="flex flex-col justify-between bg-white dark:bg-[#111419] border border-[#E2E0D8] dark:border-[#1E222A] p-6"
           >
             <div>
-              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#ECEAE3] dark:border-[#1E2128]">
-                <span className="font-mono-num text-[11px] font-semibold text-[#5C5F66] dark:text-[#9699A0]">
-                  02. Mode exclusif
-                </span>
-                <KeyRound className="w-3.5 h-3.5 text-[#5C5F66] dark:text-[#9699A0]" aria-hidden="true" />
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#5C5F66] dark:text-[#9699A0]">
+                <KeyRound className="w-4 h-4" aria-hidden="true" />
+                <span>Abonnement personnel</span>
               </div>
 
               <h2
                 id="welcome-xtream-title"
-                className="mt-3 font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#121316] dark:text-[#F3F2EE]"
+                className="mt-3 font-display text-2xl font-semibold tracking-tight text-[#121316] dark:text-[#F3F2EE]"
               >
-                Mon code Xtream uniquement
+                Mon code Xtream
               </h2>
-              <p className="mt-1 text-xs text-[#5C5F66] dark:text-[#9EA2AC] leading-snug">
-                Connectez votre abonnement Xtream Codes pour afficher uniquement vos chaînes, films et séries.
+              <p className="mt-1.5 text-sm text-[#5C5F66] dark:text-[#9EA2AC] leading-relaxed">
+                Afficher uniquement vos chaînes, films et séries.
               </p>
 
               {hasSavedXtream && (
@@ -509,14 +487,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           </section>
         </div>
 
-        {/* House Ads / Nos Applications Showcase (Semetrique, Olio, Ovalko) */}
-        <PromoShowcaseSection
-          config={promoShowcase}
-          onOpenPromoEditor={onOpenPromoSettings}
-        />
+        {/* Only show custom partner apps showcase when the user configured real links */}
+        {hasConfiguredPromo && (
+          <PromoShowcaseSection
+            config={promoShowcase}
+            onOpenPromoEditor={onOpenPromoSettings}
+          />
+        )}
 
-        <div className="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-[#DDDCD5] dark:border-[#1E2128]">
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-[#121316] dark:text-[#E5E7EB] cursor-pointer select-none">
+        <div className="mt-6 flex items-center justify-between gap-3 pt-4 border-t border-[#E4E2DB] dark:border-[#1B1E24]">
+          <label className="inline-flex items-center gap-2 text-xs text-[#5C5F66] dark:text-[#9EA2AC] cursor-pointer select-none">
             <input
               type="checkbox"
               checked={rememberChoice}
@@ -525,9 +505,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             />
             <span>Ouvrir directement mon choix au prochain lancement</span>
           </label>
-          <p className="text-[11px] text-[#5C5F66] dark:text-[#8E929B]">
-            Bouton Accueil (ou Retour sur Fire TV) pour revenir ici à tout moment.
-          </p>
         </div>
       </main>
     </div>

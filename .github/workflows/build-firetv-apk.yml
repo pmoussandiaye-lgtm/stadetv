@@ -130,6 +130,8 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Compiler l’application web Xalam Pro
+        env:
+          VITE_BACKEND_URL: ${{ github.event.inputs.server_url || vars.STADETV_SERVER_URL || 'https://ais-pre-tmlazywbzbbg7gn26uxkrh-663313020307.us-east1.run.app' }}
         run: npm run build
 
       - name: Générer et configurer le projet Android / Fire TV
