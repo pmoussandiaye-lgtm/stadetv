@@ -66,6 +66,8 @@ interface XalamAndroidNativeInterface {
   ) => boolean;
   xtreamHttpGet?: (url: string, userAgent: string) => string;
   xtreamHttpPost?: (url: string, formBody: string, userAgent: string) => string;
+  xtreamHttpStart?: (id: string, method: string, url: string, formBody: string, userAgent: string) => boolean;
+  xtreamHttpTake?: (id: string) => string;
   setImmersiveFullscreen?: (enabled: boolean) => boolean;
   openExternalPlayer?: (url: string, title: string) => boolean;
   startDvrRecording?: (
@@ -427,50 +429,39 @@ export function triggerNativeSoftKeyboardForElement(el: HTMLElement): boolean {
   }
 }
 
-export function nativeXtreamHttpGet(
-  url: string,
-  userAgent: string
-): { status: number; body: string; finalUrl?: string; error?: string } | null {
-  const bridge = getBridge();
-  if (!bridge?.xtreamHttpGet) return null;
-  try {
-    const raw = bridge.xtreamHttpGet(url, userAgent);
-    const parsed = JSON.parse(raw) as {
-      status?: number;
-      body?: string;
-      finalUrl?: string;
-      error?: string;
-    };
-    return {
-      status: typeof parsed.status === 'number' ? parsed.status : 0,
-      body: typeof parsed.body === 'string' ? parsed.body : '',
-      finalUrl: parsed.finalUrl,
-      error: parsed.error,
-    };
-  } catch {
-    return null;
-  }
-}
+type NativeHttpResult = { status: number; body: string; error?: string };
 
-export function nativeXtreamHttpPost(
+/**
+ * One HTTP request made by Android itself. It runs in the background so the remote keeps responding
+ * while a large channel list downloads (older APKs only have the blocking version).
+ */
+export async function nativeXtreamHttp(
+  method: 'GET' | 'POST',
   url: string,
   formBody: string,
   userAgent: string
-): { status: number; body: string; finalUrl?: string; error?: string } | null {
+): Promise<NativeHttpResult | null> {
   const bridge = getBridge();
-  if (!bridge?.xtreamHttpPost) return null;
+  if (!bridge?.xtreamHttpGet) return null;
   try {
-    const raw = bridge.xtreamHttpPost(url, formBody, userAgent);
-    const parsed = JSON.parse(raw) as {
-      status?: number;
-      body?: string;
-      finalUrl?: string;
-      error?: string;
-    };
+    let raw: string | undefined;
+    if (bridge.xtreamHttpStart && bridge.xtreamHttpTake) {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      if (!bridge.xtreamHttpStart(id, method, url, formBody, userAgent)) return null;
+      const deadline = Date.now() + 75000;
+      while (!raw && Date.now() < deadline) {
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+        raw = bridge.xtreamHttpTake(id);
+      }
+      if (!raw) return { status: 0, body: '', error: 'Délai dépassé' };
+    } else {
+      raw = method === 'POST' ? bridge.xtreamHttpPost?.(url, formBody, userAgent) : bridge.xtreamHttpGet(url, userAgent);
+    }
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<NativeHttpResult>;
     return {
       status: typeof parsed.status === 'number' ? parsed.status : 0,
       body: typeof parsed.body === 'string' ? parsed.body : '',
-      finalUrl: parsed.finalUrl,
       error: parsed.error,
     };
   } catch {

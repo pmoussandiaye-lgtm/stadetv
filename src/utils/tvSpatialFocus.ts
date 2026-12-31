@@ -147,16 +147,17 @@ export function moveSpatialFocusInContainer(
     });
   }
 
-  const nextEl = findNextSpatialCandidate(
-    {
-      left: currentRect.left,
-      top: currentRect.top,
-      right: currentRect.right,
-      bottom: currentRect.bottom,
-    },
-    candidates,
-    direction
-  );
+  const from = {
+    left: currentRect.left,
+    top: currentRect.top,
+    right: currentRect.right,
+    bottom: currentRect.bottom,
+  };
+  // Up/Down stay inside a scrolling column (list or poster grid) as long as it has a next row
+  const column = direction === 'up' || direction === 'down' ? activeEl.closest('[data-tv-column]') : null;
+  const nextEl =
+    (column && findNextSpatialCandidate(from, candidates.filter((c) => column.contains(c.id)), direction)) ||
+    findNextSpatialCandidate(from, candidates, direction);
 
   if (nextEl) {
     nextEl.focus({ preventScroll: true });

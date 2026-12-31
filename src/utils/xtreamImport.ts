@@ -20,8 +20,7 @@ import {
   executeWithXtreamAnti403,
   type XtreamUserAgentPreset,
 } from './xtreamClient';
-import { nativeXtreamHttpGet, nativeXtreamHttpPost } from './nativeAndroidBridge';
-import { resolveCastApiUrl } from './castHelpers';
+import { nativeXtreamHttp } from './nativeAndroidBridge';
 
 /** True inside the Fire TV / Android app, where requests can leave from the user's own network. */
 export function isNativeApp(): boolean {
@@ -58,6 +57,11 @@ type XtreamRequestBody = {
 };
 type Row = Record<string, any>;
 
+// What a Fire TV Stick can keep in memory and storage
+const MAX_LIVE = 6000;
+const MAX_MOVIES = 600;
+const MAX_SERIES = 400;
+
 function parseJsonSafe(raw: unknown): any {
   if (typeof raw !== 'string') return raw;
   const trimmed = raw.trim();
@@ -75,7 +79,7 @@ function extractPanelApiStreams(panelData: any): Row[] {
   const entries = Array.isArray(raw) ? raw : Object.values(raw);
   return entries
     .filter((item): item is Row => Boolean(item && typeof item === 'object'))
-    .slice(0, 1500)
+    .slice(0, MAX_LIVE)
     .map((s) => ({
       streamId: Number(s.stream_id || s.num || 0),
       name: String(s.name || `Chaîne ${s.stream_id || ''}`).trim(),
@@ -104,16 +108,9 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
     const formBody = formParams ? new URLSearchParams(formParams).toString() : '';
 
     // 1. Prefer native Android Java HttpURLConnection bridge (supports gzip, redirects, exact IPTV User-Agent)
-    if (method === 'POST') {
-      const nativeRes = nativeXtreamHttpPost(targetUrl, formBody, headers['User-Agent']);
-      if (nativeRes && nativeRes.status > 0) {
-        return { status: nativeRes.status, data: parseJsonSafe(nativeRes.body) ?? nativeRes.body };
-      }
-    } else {
-      const nativeRes = nativeXtreamHttpGet(targetUrl, headers['User-Agent']);
-      if (nativeRes && nativeRes.status > 0) {
-        return { status: nativeRes.status, data: parseJsonSafe(nativeRes.body) ?? nativeRes.body };
-      }
+    const nativeRes = await nativeXtreamHttp(method, targetUrl, formBody, headers['User-Agent']);
+    if (nativeRes && (nativeRes.status > 0 || nativeRes.error?.includes('volumineuse'))) {
+      return { status: nativeRes.status, data: parseJsonSafe(nativeRes.body) ?? nativeRes.body };
     }
 
     // 2. CapacitorHttp fallback with explicit IPTV User-Agent headers
@@ -155,7 +152,8 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
 
   const callRaw = async (
     params: Record<string, string> = {},
-    method: 'GET' | 'POST' = preferPost ? 'POST' : 'GET'
+    method: 'GET' | 'POST' = preferPost ? 'POST' : 'GET',
+    tryAllAgents = true
   ): Promise<{ status: number; data: any }> => {
     const allParams: Record<string, string> = {
       username: cleanUser,
@@ -168,7 +166,8 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
     const { response } = await executeWithXtreamAnti403(
       targetUrl,
       (u, headers) => sendHttp(method, u, headers, method === 'POST' ? allParams : undefined),
-      uaPreset
+      uaPreset,
+      tryAllAgents
     );
     return { status: response.status, data: parseJsonSafe(response.data) ?? response.data };
   };
@@ -247,7 +246,7 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
     authRes.status === 451 ||
     (authRes.status >= 200 && authRes.status < 300 && !authRes.data?.user_info)
   ) {
-    const postRes = await callRaw({}, 'POST');
+    const postRes = await callRaw({}, 'POST', false);
     if (postRes.status >= 200 && postRes.status < 300 && postRes.data?.user_info) {
       preferPost = true;
       authRes = postRes;
@@ -266,7 +265,8 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
     const { response: panelRes } = await executeWithXtreamAnti403(
       panelUrl,
       (u, headers) => sendHttp('GET', u, headers),
-      uaPreset
+      uaPreset,
+      false
     );
     const panelJson = parseJsonSafe(panelRes.data);
     if (panelRes.status >= 200 && panelRes.status < 300 && panelJson?.user_info) {
@@ -296,7 +296,8 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
       const { response: m3uRes } = await executeWithXtreamAnti403(
         m3uUrl,
         (u, headers) => sendHttp('GET', u, headers),
-        uaPreset
+        uaPreset,
+        false
       );
       const rawText = typeof m3uRes.data === 'string' ? m3uRes.data : '';
       if (
@@ -340,25 +341,33 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
   const byCategory = async (catAction: string, listAction: string, max: number) => {
     const cats = await rows({ action: catAction });
     const out: Row[] = [];
-    for (const cat of cats.slice(0, 12)) {
+    const perCategory = Math.max(20, Math.ceil(max / Math.max(1, Math.min(cats.length, 20))));
+    for (const cat of cats.slice(0, 20)) {
       if (out.length >= max) break;
       const list = await rows({ action: listAction, category_id: String(cat.category_id) });
-      out.push(...list.map((r) => ({ ...r, categoryName: cat.category_name })));
+      out.push(...list.slice(0, perCategory).map((r) => ({ ...r, categoryName: cat.category_name })));
     }
     return out.slice(0, max);
   };
   const liveCats = new Map(
     (await rows({ action: 'get_live_categories' })).map((c) => [String(c.category_id), c.category_name])
   );
-  const live = await rows({ action: 'get_live_streams' });
-  const vod = await byCategory('get_vod_categories', 'get_vod_streams', 150);
-  const series = await byCategory('get_series_categories', 'get_series', 100);
+  let live = await rows({ action: 'get_live_streams' });
+  if (live.length === 0 && liveCats.size > 0) {
+    // Very large providers: the full list is too big for one answer, so read it category by category
+    for (const id of liveCats.keys()) {
+      if (live.length >= MAX_LIVE) break;
+      live = live.concat(await rows({ action: 'get_live_streams', category_id: id }));
+    }
+  }
+  const vod = await byCategory('get_vod_categories', 'get_vod_streams', MAX_MOVIES);
+  const series = await byCategory('get_series_categories', 'get_series', MAX_SERIES);
 
   return {
     serverStatus: auth.user_info.status || 'Active',
     expDate: auth.user_info.exp_date || null,
     maxConnections: auth.user_info.max_connections ? String(auth.user_info.max_connections) : null,
-    streams: live.slice(0, 1500).map((s) => ({
+    streams: live.slice(0, MAX_LIVE).map((s) => ({
       streamId: s.stream_id,
       name: s.name || `Chaîne ${s.stream_id}`,
       icon: s.stream_icon || '',
@@ -386,33 +395,14 @@ export async function xtreamDirect(action: XtreamAction, body: XtreamRequestBody
   };
 }
 
-/** Direct to the provider in the Fire TV / Android app (with cloud fallback on 403), through the server in a browser. */
+/** Direct to the provider in the Fire TV / Android app, through the server in a browser. */
 export async function xtreamRequest(action: XtreamAction, body: XtreamRequestBody): Promise<any> {
   const uaPreset = body.userAgentPreset || readStoredXtreamUaPreset();
   const apiPath = action === 'connect' ? '/api/xtream' : `/api/xtream/${action}`;
 
   if (isNativeApp()) {
-    try {
-      return await xtreamDirect(action, { ...body, userAgentPreset: uaPreset });
-    } catch (directErr) {
-      const msg = directErr instanceof Error ? directErr.message : '';
-      // Strategy 5: If Fire TV Java TLS fingerprint gets HTTP 403 from Cloudflare/WAF, try our cloud server relay
-      if (msg.includes('HTTP 403')) {
-        try {
-          const cloudRes = await fetch(resolveCastApiUrl(apiPath), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ...body, userAgentPreset: uaPreset }),
-            signal: AbortSignal.timeout(18000),
-          });
-          const cloudData = await cloudRes.json().catch(() => null);
-          if (cloudRes.ok && cloudData) return cloudData;
-        } catch {
-          // Keep original direct error below
-        }
-      }
-      throw directErr;
-    }
+    // The subscription's login never leaves the TV for our server: only the provider receives it
+    return xtreamDirect(action, { ...body, userAgentPreset: uaPreset });
   }
 
   const res = await fetch(apiPath, {
@@ -475,7 +465,7 @@ export async function connectXtreamAccount(input: XtreamConnectInput): Promise<X
 
   const mappedChannels: SportsChannel[] =
     typeof data.m3uContent === 'string' && data.m3uContent.trim().length > 0
-      ? parseM3uPlaylist(data.m3uContent, { sourceId, sourceName: label, maxChannels: 2000 })
+      ? parseM3uPlaylist(data.m3uContent, { sourceId, sourceName: label, maxChannels: 6000 })
       : (data.streams || []).map(
           (
             s: {

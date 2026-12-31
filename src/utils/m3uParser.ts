@@ -1,6 +1,6 @@
 import type { SportCategory, SportsChannel, TvCategory } from '../types/iptv';
-import { deduplicateChannels } from './iptvFeatures';
-import { sanitizeSafeMediaUrl } from './urlSecurity';
+import { deduplicateChannels } from './iptvFeatures.ts';
+import { sanitizeSafeMediaUrl } from './urlSecurity.ts';
 
 const SPORT_KEYWORDS: Array<{ sport: Exclude<SportCategory, 'Tous'>; pattern: RegExp }> = [
   { sport: 'Football', pattern: /(football|soccer|fifa|uefa|ligue\s*1|premier\s*league|calcio|bundesliga|real madrid|barca|sevilla|psg|\bfoot\b|\bliga\b|\bgol\b|golazo|arryadia|alkass)/i },

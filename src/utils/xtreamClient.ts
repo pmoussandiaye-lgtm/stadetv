@@ -163,10 +163,12 @@ export interface XtreamHttpResponseLike {
 export async function executeWithXtreamAnti403(
   url: string,
   requester: (targetUrl: string, headers: Record<string, string>) => Promise<XtreamHttpResponseLike>,
-  preset: XtreamUserAgentPreset = 'auto'
+  preset: XtreamUserAgentPreset = 'auto',
+  /** False for the backup addresses: dozens of refused logins in a row can get the home connection banned */
+  tryAllAgents = true
 ): Promise<{ response: XtreamHttpResponseLike; usedUserAgent: string; usedUrl: string }> {
-  const userAgents = buildXtreamUserAgentOrder(url, preset);
-  const candidateUrls = buildProtocolFallbackUrls(url);
+  const userAgents = buildXtreamUserAgentOrder(url, preset).slice(0, tryAllAgents ? undefined : 1);
+  const candidateUrls = tryAllAgents ? buildProtocolFallbackUrls(url) : [url];
 
   let lastResponse: XtreamHttpResponseLike = { status: 0, data: null };
   let lastUa = userAgents[0] || DEFAULT_XTREAM_USER_AGENT;

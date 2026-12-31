@@ -131,7 +131,7 @@ jobs:
 
       - name: Compiler l’application web Xalam Pro
         env:
-          VITE_BACKEND_URL: ${{ github.event.inputs.server_url || vars.STADETV_SERVER_URL || 'https://ais-pre-tmlazywbzbbg7gn26uxkrh-663313020307.us-east1.run.app' }}
+          VITE_BACKEND_URL: ${{ github.event.inputs.server_url || vars.STADETV_SERVER_URL || 'https://stadetv-pro.ai.studio' }}
         run: npm run build
 
       - name: Générer et configurer le projet Android / Fire TV

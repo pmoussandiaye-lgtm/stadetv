@@ -73,7 +73,7 @@ import { VodView } from './components/VodView';
 import { ParentalModal } from './components/ParentalModal';
 import { AccountModal } from './components/AccountModal';
 import { OfflineIndicator } from './components/PWAControls';
-import { WelcomeScreen } from './components/WelcomeScreen';
+import { WelcomeScreen, type HomeTarget } from './components/WelcomeScreen';
 import {
   computeTvDpadTransition,
   detectTvDevice,
@@ -116,6 +116,9 @@ import { parseCastQueryParams } from './utils/castHelpers';
 import { useXalamCast } from './hooks/useXalamCast';
 import { WatchTogether } from './components/WatchTogether';
 import { parseWatchRoomId } from './utils/watchTogether';
+import { closeOpenLocalDialog } from './utils/tvLocalDialog';
+import { TvClock } from './components/TvClock';
+import { TvSelectPicker } from './components/TvSelectPicker';
 import {
   CastStudioModal,
   type ActivePlayingMediaContext,
@@ -259,6 +262,9 @@ const DEFAULT_FOLDERS: FavoriteFolder[] = [
   },
 ];
 
+// First channel on a new install: worldwide, around the clock, in French
+const DEFAULT_CHANNEL_ID = 'france24-fr';
+
 const DEFAULT_PARENTAL: ParentalConfig = {
   enabled: false,
   pinHash: '',
@@ -298,6 +304,8 @@ export default function App() {
     readStorage<string | null>(STORAGE_KEYS.ACTIVE_XTREAM_SOURCE, null)
   );
   const [section, setSection] = useState<AppSection>('live');
+  const returnToVodRef = useRef(false);
+  const [vodTab, setVodTab] = useState<'movies' | 'series'>('movies');
   const [sourcesModalOpen, setSourcesModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [appUpdateResult, setAppUpdateResult] = useState<AppUpdateCheckResult | null>(null);
@@ -351,9 +359,8 @@ export default function App() {
   const tvMode = true;
   const [recentChannelIds, setRecentChannelIds] = useState<string[]>(() =>
     readStorage<string[]>(STORAGE_KEYS.RECENT_CHANNELS, [
-      WORLD_FREE_SPORTS_CHANNELS[0].id,
+      DEFAULT_CHANNEL_ID,
       'a2i-tv-sn',
-      'france24-fr',
     ])
   );
   const [parental, setParental] = useState<ParentalConfig>(() =>
@@ -484,7 +491,7 @@ export default function App() {
         return savedRecent[0];
       }
     }
-    return WORLD_FREE_SPORTS_CHANNELS[0].id;
+    return DEFAULT_CHANNEL_ID;
   });
   const [previousChannelId, setPreviousChannelId] = useState<string | null>(() => {
     const savedRecent = readStorage<string[]>(STORAGE_KEYS.RECENT_CHANNELS, []);
@@ -950,6 +957,8 @@ export default function App() {
     kind: TvInputKind;
   } | null>(null);
 
+  const [selectTarget, setSelectTarget] = useState<HTMLSelectElement | null>(null);
+
   const openTvKeyboardForElement = useCallback((el: TvEditableElement) => {
     const label = resolveTvInputLabel(el);
     const kind = resolveTvInputKind(el);
@@ -996,6 +1005,10 @@ export default function App() {
       return true;
     }
 
+    const higherModalOpen =
+      sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open || castModalOpen || watchOpen || appUpdateModalOpen;
+    if ((selectTarget || !higherModalOpen) && closeOpenLocalDialog()) return true;
+
     const isStageFullscreen = Boolean(
       document.fullscreenElement ||
         document.querySelector('[data-testid="video-player-stage"][data-fullscreen="true"]')
@@ -1024,9 +1037,19 @@ export default function App() {
         return true;
       case 'exit_fullscreen':
         window.dispatchEvent(new Event('xalam:exit-fullscreen'));
+        if (activeReplay && returnToVodRef.current) {
+          returnToVodRef.current = false;
+          setActiveReplay(null);
+          setSection('vod');
+          if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+          return true;
+        }
         if (document.fullscreenElement) {
           document.exitFullscreen().catch(() => {});
         }
+        window.setTimeout(() => {
+          document.querySelector<HTMLElement>('[data-tv-zone="channels"][data-tv-active="true"]')?.focus();
+        }, 50);
         return true;
       case 'close_modal':
         if (appUpdateModalOpen) setAppUpdateModalOpen(false);
@@ -1042,6 +1065,8 @@ export default function App() {
         return true;
       case 'exit_replay':
         setActiveReplay(null);
+        if (returnToVodRef.current) setSection('vod');
+        returnToVodRef.current = false;
         return true;
       case 'go_live':
         setSection('live');
@@ -1054,6 +1079,7 @@ export default function App() {
         return false;
     }
   }, [
+    selectTarget,
     tvKeyboardSession,
     showWelcomeScreen,
     zapDigits,
@@ -1095,6 +1121,16 @@ export default function App() {
       tvKeyboardSession
   );
 
+  // A screen that opens without its own starting point keeps the remote on the menu instead of nowhere
+  useEffect(() => {
+    if (showWelcomeScreen || section === 'live' || section === 'vod') return;
+    const id = window.setTimeout(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      document.querySelector<HTMLElement>('[data-tv-zone="nav"][aria-current="page"]')?.focus();
+    }, 100);
+    return () => window.clearTimeout(id);
+  }, [section, showWelcomeScreen]);
+
   // Lock background shell with HTML `inert` whenever a modal is open so Smart TV / Fire TV WebView
   // spatial focus can NEVER escape or touch controls behind Cast TV, Ensemble, or Paramètres.
   useEffect(() => {
@@ -1103,14 +1139,29 @@ export default function App() {
     (el as HTMLElement & { inert: boolean }).inert = isAnyModalOpen;
   }, [isAnyModalOpen, showWelcomeScreen]);
 
+  /** In fullscreen with hidden controls, OK first brings the controls back instead of pressing an invisible button. */
+  const revealFullscreenControls = useCallback((): boolean => {
+    const stage = document.querySelector<HTMLElement>('[data-testid="video-player-stage"][data-fullscreen="true"]');
+    if (!stage || getTopmostDialog()) return false;
+    if (stage.dataset.osd === 'true' && stage.contains(document.activeElement)) return false;
+    window.dispatchEvent(new Event('xalam:show-osd'));
+    stage.querySelector<HTMLElement>('[data-player-primary]')?.focus({ preventScroll: true });
+    return true;
+  }, []);
+
   // Native Fire TV / Android TV APK D-pad bridge (MainActivity.java -> window.__XALAM_DPAD__)
   useEffect(() => {
     window.__XALAM_DPAD__ = (key: string) => {
       const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (key === 'Select') {
+        if (revealFullscreenControls()) return true;
         if (activeEl && activeEl !== document.body) {
           if (isEditableTextElement(activeEl)) {
             openTvKeyboardForElement(activeEl);
+            return true;
+          }
+          if (activeEl instanceof HTMLSelectElement) {
+            setSelectTarget(activeEl);
             return true;
           }
           activeEl.click();
@@ -1152,7 +1203,7 @@ export default function App() {
     return () => {
       delete window.__XALAM_DPAD__;
     };
-  }, [openTvKeyboardForElement]);
+  }, [openTvKeyboardForElement, revealFullscreenControls]);
 
   useEffect(() => {
     const syncDialogFocus = () => {
@@ -1234,6 +1285,10 @@ export default function App() {
 
       // Fire TV / Android TV / Smart TV remote center OK key ("Select" / OK / keyCode 23 / 66)
       const isTvSelect = isTvSelectKey(e.key, e.keyCode);
+      if ((isTvSelect || e.key === 'Enter') && !isTyping && revealFullscreenControls()) {
+        e.preventDefault();
+        return;
+      }
 
       // Opening TV keyboard when pressing OK/Select (or Enter in TV browser mode) on an editable text input
       if (
@@ -1254,6 +1309,11 @@ export default function App() {
       ) {
         e.preventDefault();
         activeEl.click();
+        return;
+      }
+      if (isTvSelect && activeEl instanceof HTMLSelectElement) {
+        e.preventDefault();
+        setSelectTarget(activeEl);
         return;
       }
       if (isTvSelect && activeEl && activeEl !== document.body && !isTyping) {
@@ -1315,27 +1375,26 @@ export default function App() {
 
       if (showWelcomeScreen || isTyping || sourcesModalOpen || settingsModalOpen || accountModalOpen || parentalModal.open || castModalOpen || watchOpen) return;
 
-      // Fullscreen TV remote shortcuts: Up/Down zaps channels, Left/Right moves across player buttons
+      // Fullscreen: Up/Down change channel (live) or show the controls (film); Left/Right move across visible controls, or skip 15 s in a film
       if (isStageFullscreen && section === 'live' && arrowDir) {
+        e.preventDefault();
+        const stage = document.querySelector<HTMLElement>('[data-testid="video-player-stage"]');
+        const osdOpen = stage?.dataset.osd === 'true';
         if (arrowDir === 'up' || arrowDir === 'down') {
-          e.preventDefault();
-          zapChannel(arrowDir === 'down' ? 1 : -1);
+          if (activeReplay) revealFullscreenControls();
+          else zapChannel(arrowDir === 'down' ? 1 : -1);
           return;
         }
-        const playerButtons = Array.from(
-          document.querySelectorAll<HTMLElement>('[data-tv-zone="player"]')
-        );
-        if (playerButtons.length > 0) {
-          e.preventDefault();
-          const curIdx = activeEl ? playerButtons.indexOf(activeEl) : -1;
-          const nextIdx =
-            curIdx === -1
-              ? playerButtons.length - 1
-              : (curIdx + (arrowDir === 'right' ? 1 : -1) + playerButtons.length) %
-                playerButtons.length;
-          playerButtons[nextIdx].focus({ preventScroll: true });
+        if (activeReplay && !osdOpen) {
+          window.dispatchEvent(new CustomEvent('xalam:seek', { detail: arrowDir === 'right' ? 15 : -15 }));
           return;
         }
+        if (revealFullscreenControls()) return;
+        const buttons = Array.from(stage?.querySelectorAll<HTMLElement>('[data-tv-zone="player"]') || []);
+        if (buttons.length === 0) return;
+        const cur = activeEl ? buttons.indexOf(activeEl) : 0;
+        buttons[(cur + (arrowDir === 'right' ? 1 : -1) + buttons.length) % buttons.length].focus({ preventScroll: true });
+        return;
       }
 
       if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1635,19 +1694,27 @@ export default function App() {
     setShowWelcomeScreen(false);
   };
 
-  const handleEnterSavedXtreamOnly = (sourceId: string, rememberChoice = false) => {
-    setCatalogMode('xtream_only');
+  /** Switches between the free channels (null) and one of the user's subscriptions, staying on the current screen. */
+  const handleSelectHomeSource = (sourceId: string | null) => {
+    const nextMode: CatalogMode = sourceId ? 'xtream_only' : 'all';
+    setCatalogMode(nextMode);
     setActiveXtreamSourceId(sourceId);
-    setAutoLaunchMode(rememberChoice ? 'xtream_only' : 'ask');
+    setAutoLaunchMode((prev) => (prev === 'ask' ? 'ask' : nextMode));
     resetChannelFilters();
     setActiveReplay(null);
-    const sourceChannels = customChannels.filter((ch) => ch.sourceId === sourceId);
-    if (sourceChannels.length > 0) {
-      setActiveChannelId(sourceChannels[0].id);
-      setSection('live');
-    } else {
-      setSection('vod');
+    if (sourceId && activeChannel?.sourceId !== sourceId) {
+      const first = customChannels.find((ch) => ch.sourceId === sourceId);
+      if (first) setActiveChannelId(first.id);
     }
+  };
+
+  const handleOpenFromHome = (target: HomeTarget, sourceId: string | null) => {
+    const currentSource = catalogMode === 'xtream_only' ? activeXtreamSource?.id || null : null;
+    if (currentSource !== sourceId) handleSelectHomeSource(sourceId);
+    setActiveReplay(null);
+    if (target === 'movies' || target === 'series') setVodTab(target);
+    setSection('live');
+    if (target !== 'live') handleNavigateSection(target === 'movies' || target === 'series' ? 'vod' : target);
     setShowWelcomeScreen(false);
   };
 
@@ -1833,6 +1900,7 @@ export default function App() {
   };
 
   const handlePlayReplay = (item: ReplayItem) => {
+    returnToVodRef.current = false;
     setActiveReplay(item);
     setSection('live');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1935,10 +2003,10 @@ export default function App() {
 
   const tvNavItems: Array<{ id: AppSection; label: string }> = [
     { id: 'live', label: 'Direct' },
-    { id: 'multiview', label: 'Multi-Vues' },
-    { id: 'vod', label: 'VOD' },
+    { id: 'vod', label: 'Films & Séries' },
     { id: 'epg', label: 'Guide TV' },
     { id: 'favorites', label: 'Favoris' },
+    { id: 'multiview', label: 'Multi-écran' },
   ];
 
   // Auto-open Xalam Cast Phone Sender when opened via TV QR Code (?cast=XXXXXX) or Android Share (?shareUrl=...)
@@ -2090,6 +2158,8 @@ export default function App() {
       />
     ) : null;
 
+  const selectPickerNode = selectTarget ? <TvSelectPicker target={selectTarget} onClose={() => setSelectTarget(null)} /> : null;
+
   if (showWelcomeScreen) {
     return (
       <>
@@ -2097,14 +2167,18 @@ export default function App() {
           <OfflineIndicator />
           <WelcomeScreen
             builtinChannelCount={mergedFreeCatalogChannels.length}
-            builtinVodCount={FREE_VOD_MOVIES.length + FREE_VOD_SERIES.length}
+            builtinMovieCount={FREE_VOD_MOVIES.length}
+            builtinSeriesCount={FREE_VOD_SERIES.length}
             xtreamSources={xtreamSources}
             xtreamChannelCounts={xtreamChannelCounts}
+            activeSourceId={catalogMode === 'xtream_only' ? activeXtreamSource?.id || null : null}
+            lastChannel={activeChannel}
             refreshableSourceIds={refreshableSourceIds}
             refreshingSourceId={refreshingSourceId}
             autoLaunchMode={autoLaunchMode}
-            themeMode={themeMode}
             promoShowcase={promoShowcase}
+            castActive={cast.role !== 'idle' && cast.connectionStatus === 'connected'}
+            castRoomCode={cast.roomCode}
             onOpenPromoSettings={() => {
               setSettingsInitialTab('promos');
               setSettingsModalOpen(true);
@@ -2118,11 +2192,9 @@ export default function App() {
               setCastModalOpen(true);
             }}
             onOpenWatch={openWatchTogether}
-            castActive={cast.role !== 'idle' && cast.connectionStatus === 'connected'}
-            castRoomCode={cast.roomCode}
-            onCycleTheme={cycleThemeMode}
-            onEnterAppCatalog={handleEnterAppCatalog}
-            onEnterSavedXtreamOnly={handleEnterSavedXtreamOnly}
+            onOpenTarget={handleOpenFromHome}
+            onSelectSource={handleSelectHomeSource}
+            onToggleAutoLaunch={(enabled) => setAutoLaunchMode(enabled ? catalogMode : 'ask')}
             onRefreshXtreamSource={handleRefreshXtreamSource}
             onForgetLocalXtreamCreds={handleForgetLocalXtreamCreds}
             onConnectXtreamOnly={handleConnectXtreamOnly}
@@ -2133,6 +2205,7 @@ export default function App() {
         {tvCastOverlayNode}
         {watchTogetherNode}
         {appUpdateModalNode}
+        {selectPickerNode}
         {tvKeyboardSession && (
           <TvVirtualKeyboard
             label={tvKeyboardSession.label}
@@ -2179,24 +2252,30 @@ export default function App() {
       <div
         ref={backgroundShellRef}
         className={
-          section === 'live'
+          section === 'live' || section === 'vod'
             ? 'h-screen overflow-hidden flex flex-col bg-[#08090B] text-[#F3F2EE]'
             : 'min-h-screen flex flex-col bg-[#08090B] text-[#F3F2EE]'
         }
       >
       <OfflineIndicator />
 
-      <header className="h-[52px] shrink-0 sticky top-0 z-30 border-b border-[#1C1F26] bg-[#0A0C0F] text-[#F3F2EE]">
-        <div className="h-full w-full px-4 flex items-center justify-between gap-4">
-          <span className="font-display text-lg sm:text-xl font-bold uppercase tracking-wider text-[#F3F2EE] whitespace-nowrap shrink-0 inline-flex items-center gap-2">
-            <XalamBrandMark className="w-5 h-5 shrink-0" />
-            <span className="inline-flex items-baseline gap-1">
-              <span>Xalam</span>
-              <span className="text-[#FF5A36]">Pro</span>
+      <header className="h-[52px] shrink-0 sticky top-0 z-30 bg-[#0A0C0F] text-[#F3F2EE]">
+        <div className="h-full w-full px-3 sm:px-4 flex items-center gap-3">
+          <button
+            type="button"
+            data-tv-zone="nav"
+            data-tv-index={0}
+            onClick={() => setShowWelcomeScreen(true)}
+            aria-label="Accueil"
+            className="h-10 px-2 font-display text-lg font-bold uppercase tracking-wider whitespace-nowrap shrink-0 inline-flex items-center gap-2"
+          >
+            <XalamBrandMark className="w-6 h-6 shrink-0" />
+            <span className="hidden lg:inline">
+              Xalam <span className="text-[#FF5A36]">Pro</span>
             </span>
-          </span>
+          </button>
 
-          <nav aria-label="Navigation TV" className="flex items-center gap-1 overflow-x-auto thin-scrollbar h-full">
+          <nav aria-label="Navigation TV" className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto thin-scrollbar h-full">
             {tvNavItems.map((item, idx) => {
               const active = section === item.id;
               return (
@@ -2204,110 +2283,47 @@ export default function App() {
                   key={item.id}
                   type="button"
                   data-tv-zone="nav"
-                  data-tv-index={idx}
+                  data-tv-index={idx + 1}
                   onClick={() => handleNavigateSection(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`px-3 h-full text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                    active
-                      ? 'border-[#D9381E] text-white'
-                      : 'border-transparent text-[#9BA0AB] hover:text-white'
+                  className={`px-3.5 h-10 text-sm font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                    active ? 'bg-[#171B22] text-white' : 'text-[#B5B9C2] hover:text-white'
                   }`}
                 >
                   <span>{item.label}</span>
                   {item.id === 'vod' && isScopeParentallyLocked('VOD', parental, sessionUnlocked) && (
-                    <Lock className="w-3 h-3" />
+                    <Lock className="w-3.5 h-3.5" />
                   )}
                 </button>
               );
             })}
           </nav>
 
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              data-tv-zone="nav"
-              data-tv-index={tvNavItems.length}
-              onClick={() => setShowWelcomeScreen(true)}
-              aria-label={catalogMode === 'xtream_only' ? 'Xtream seul' : 'Accueil'}
-              title={catalogMode === 'xtream_only' ? 'Xtream seul' : 'Accueil'}
-              className={`px-2.5 h-8 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                catalogMode === 'xtream_only'
-                  ? 'bg-[#D9381E]/15 text-[#FF5A36]'
-                  : 'text-[#B5B9C2] hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              {catalogMode === 'xtream_only' ? (
-                <KeyRound className="w-3.5 h-3.5" />
-              ) : (
-                <Home className="w-3.5 h-3.5" />
-              )}
-              <span className="hidden lg:inline">{catalogMode === 'xtream_only' ? 'Xtream' : 'Accueil'}</span>
-            </button>
-
-            <button
-              type="button"
-              data-tv-zone="nav"
-              data-tv-index={tvNavItems.length + 1}
-              onClick={handleOpenSourcesModal}
-              aria-label="Sources"
-              title="Sources IPTV & Xtream"
-              className="px-2.5 h-8 text-[#B5B9C2] hover:bg-white/10 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Sources</span>
-            </button>
-
-            <button
-              type="button"
-              data-tv-zone="nav"
-              data-tv-index={tvNavItems.length + 2}
-              data-testid="open-cast-btn"
-              onClick={() => {
-                setCastModalInitialTab(cast.role === 'phone' ? 'phone' : 'tv');
-                setCastModalOpen(true);
-              }}
-              aria-label="Ouvrir Xalam Cast (Téléphone vers TV)"
-              title="Xalam Cast · Téléphone vers TV"
-              className={`px-2.5 h-8 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                cast.role !== 'idle' && cast.connectionStatus === 'connected'
-                  ? 'bg-[#D9381E]/20 text-[#FF5A36]'
-                  : 'text-[#B5B9C2] hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <Cast className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
-                {cast.role !== 'idle' && cast.roomCode ? `Cast ${cast.roomCode}` : 'Cast TV'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              data-tv-zone="nav"
-              data-tv-index={tvNavItems.length + 3}
-              data-testid="open-watch-btn"
-              onClick={openWatchTogether}
-              aria-label="Regarder ensemble à distance"
-              title="Regarder ensemble à distance"
-              className="px-2.5 h-8 text-[#B5B9C2] hover:bg-white/10 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Ensemble</span>
-            </button>
-
-            <button
-              type="button"
-              data-tv-zone="nav"
-              data-tv-index={tvNavItems.length + 4}
-              data-testid="open-settings-btn"
-              onClick={() => setSettingsModalOpen(true)}
-              aria-label="Ouvrir les paramètres Xalam Pro"
-              title="Paramètres"
-              className="px-2.5 h-8 text-[#B5B9C2] hover:bg-white/10 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Settings className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Paramètres</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            data-tv-zone="nav"
+            data-tv-index={tvNavItems.length + 1}
+            data-testid="open-watch-btn"
+            onClick={openWatchTogether}
+            aria-label="Regarder ensemble à distance"
+            title="Regarder ensemble"
+            className="w-10 h-10 shrink-0 text-[#B5B9C2] hover:text-white inline-flex items-center justify-center"
+          >
+            <Users className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            data-tv-zone="nav"
+            data-tv-index={tvNavItems.length + 2}
+            data-testid="open-settings-btn"
+            onClick={() => setSettingsModalOpen(true)}
+            aria-label="Paramètres"
+            title="Paramètres"
+            className="w-10 h-10 shrink-0 text-[#B5B9C2] hover:text-white inline-flex items-center justify-center"
+          >
+            <Settings className="w-5 h-5" />
+          </button>
+          <TvClock />
         </div>
       </header>
       {liveToast && (
@@ -2390,11 +2406,6 @@ export default function App() {
             selectedGroup={selectedGroup}
             catalogMode={catalogMode}
             activeXtreamName={activeXtreamSource?.name}
-            activeXtreamExpLabel={
-              activeXtreamSource?.xtreamExpDate
-                ? formatXtreamExpiration(activeXtreamSource.xtreamExpDate).label
-                : null
-            }
             canRefreshXtream={Boolean(
               catalogMode === 'xtream_only' &&
                 activeXtreamSource &&
@@ -2446,6 +2457,23 @@ export default function App() {
             onOpenCast={handleOpenCastFromPlayer}
           />
         </main>
+      ) : section === 'vod' ? (
+        <main className="flex-1 min-h-0 w-full overflow-hidden">
+          <VodView
+            movies={allVodMovies}
+            series={allVodSeries}
+            tab={vodTab}
+            onChangeTab={setVodTab}
+            resumeMap={replayResume}
+            onPlayVod={(item) => {
+              handlePlayReplay(item);
+              returnToVodRef.current = true;
+              window.setTimeout(() => window.dispatchEvent(new Event('xalam:enter-fullscreen')), 250);
+            }}
+            onLoadXtreamSeriesEpisodes={handleLoadXtreamSeriesEpisodes}
+            onOpenSources={handleOpenSourcesModal}
+          />
+        </main>
       ) : (
       <main className="flex-1 w-full max-w-[1640px] mx-auto px-4 lg:px-6 py-4 lg:py-5 pb-6 space-y-5">
         {section === 'multiview' && (
@@ -2458,17 +2486,6 @@ export default function App() {
             onOpenInMainPlayer={(ch) => handleSelectChannel(ch)}
             onExitMultiView={() => setSection('live')}
             watermarkConfig={watermarkConfig}
-          />
-        )}
-
-        {section === 'vod' && (
-          <VodView
-            movies={allVodMovies}
-            series={allVodSeries}
-            resumeMap={replayResume}
-            onPlayVod={handlePlayReplay}
-            onLoadXtreamSeriesEpisodes={handleLoadXtreamSeriesEpisodes}
-            onOpenSources={handleOpenSourcesModal}
           />
         )}
 
@@ -2591,7 +2608,8 @@ export default function App() {
       {tvCastOverlayNode}
       {watchTogetherNode}
       {appUpdateModalNode}
-      {tvKeyboardSession && (
+      {selectPickerNode}
+        {tvKeyboardSession && (
         <TvVirtualKeyboard
           label={tvKeyboardSession.label}
           initialValue={tvKeyboardSession.initialValue}

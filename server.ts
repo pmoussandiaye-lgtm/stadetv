@@ -820,7 +820,7 @@ async function startServer() {
         (Array.isArray(seriesCategories) ? seriesCategories : []).map((c) => [String(c.category_id), c.category_name])
       );
 
-      const normalizedStreams = (Array.isArray(streams) ? streams : []).slice(0, 500).map((s) => ({
+      const normalizedStreams = (Array.isArray(streams) ? streams : []).slice(0, 6000).map((s) => ({
         streamId: s.stream_id,
         name: s.name || `Chaîne ${s.stream_id}`,
         icon: s.stream_icon || '',
@@ -829,7 +829,7 @@ async function startServer() {
         catchupDays: s.tv_archive ? Number(s.tv_archive_duration || 3) : 0,
       }));
 
-      const normalizedVod = (Array.isArray(vodStreams) ? vodStreams : []).slice(0, 150).map((v) => ({
+      const normalizedVod = (Array.isArray(vodStreams) ? vodStreams : []).slice(0, 600).map((v) => ({
         streamId: v.stream_id,
         name: v.name || `Film ${v.stream_id}`,
         icon: v.stream_icon || '',
@@ -838,7 +838,7 @@ async function startServer() {
         containerExtension: v.container_extension || 'mp4',
       }));
 
-      const normalizedSeries = (Array.isArray(seriesList) ? seriesList : []).slice(0, 100).map((s) => ({
+      const normalizedSeries = (Array.isArray(seriesList) ? seriesList : []).slice(0, 400).map((s) => ({
         seriesId: s.series_id,
         name: s.name || `Série ${s.series_id}`,
         cover: s.cover || '',

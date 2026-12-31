@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Clock, EyeOff, Globe, Layers, Play, RefreshCw, Search, Star, X } from 'lucide-react';
+import { Clock, EyeOff, Play, RefreshCw, Search, Star, X } from 'lucide-react';
 import type { EpgProgram, ReplayItem, SportsChannel, TvCategory } from '../types/iptv';
 import type { CountrySummary, TvBrowseMode } from '../utils/iptvFeatures';
-import { formatHourMinute, getCurrentProgramForChannel } from '../utils/epgEngine';
+import { computeProgramMetrics, formatHourMinute, getCurrentProgramForChannel } from '../utils/epgEngine';
+import { useGrowingCount } from '../utils/tvLocalDialog';
 import type { ChannelWatermarkConfig } from '../utils/channelBranding';
 import type { ProPlayerSettings } from '../utils/proSettings';
 import { VideoPlayer, type VideoPlayerHandle } from './VideoPlayer';
@@ -25,7 +26,6 @@ interface TvLiveLayoutProps {
   selectedGroup: string;
   catalogMode: 'all' | 'xtream_only';
   activeXtreamName?: string;
-  activeXtreamExpLabel?: string | null;
   canRefreshXtream?: boolean;
   isRefreshingXtream?: boolean;
   replayProgressSeconds: number;
@@ -73,7 +73,6 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
   selectedGroup,
   catalogMode,
   activeXtreamName,
-  activeXtreamExpLabel,
   canRefreshXtream = false,
   isRefreshingXtream = false,
   replayProgressSeconds,
@@ -110,7 +109,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
 
   // Always keep clean Pays + Catégories navigation instead of messy raw provider M3U group-title bouquets
   const useProviderGroups = false;
-  const secondaryModeLabel = 'Catég.';
+  const secondaryModeLabel = 'Genres';
 
   const countryCountMap = useMemo(() => {
     const map = new Map<string, { code: string; count: number }>();
@@ -229,6 +228,13 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
   const hasSearch = searchQuery.trim().length > 0;
   const isRecentTab = browseMode === 'country' && selectedCountry === '__RECENT__' && !hasSearch;
   const displayedChannels = isRecentTab ? recentChannels : channels;
+  const activeRow = displayedChannels.findIndex((c) => c.id === activeChannel?.id);
+  const [rowCount, reachRow] = useGrowingCount(
+    displayedChannels.length,
+    `${browseMode}|${selectedCountry}|${selectedCategory}|${selectedGroup}|${searchQuery}|${catalogMode}`,
+    100,
+    activeRow + 40
+  );
   const showCountryDividers =
     hasSearch || (browseMode === 'country' && selectedCountry === 'Tous');
   const activeFilterHeading = hasSearch
@@ -250,10 +256,10 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
   return (
     <div
       data-testid="tv-smarters-layout"
-      className="h-[calc(100vh-52px)] w-full flex flex-col-reverse sm:flex-row bg-[#08090B] text-[#F3F2EE] overflow-hidden"
+      className="h-[calc(100vh-52px)] w-full flex flex-col-reverse sm:flex-row sm:gap-3 sm:px-3 sm:pb-3 bg-[#0A0C0F] text-[#F3F2EE] overflow-hidden"
     >
       {/* LEFT TWO VERTICAL COLUMNS (IPTV Smarters Pro style: Col 1 Countries/Categories, Col 2 Channels) */}
-      <div className="w-full sm:w-auto h-[54%] sm:h-full flex flex-row border-t sm:border-t-0 sm:border-r border-[#22252A] bg-[#0D0F12] shrink-0 overflow-hidden">
+      <div className="w-full sm:w-auto h-[54%] sm:h-full flex flex-row sm:gap-3 shrink-0 overflow-hidden">
         {/* COLUMN 1: Vertical Countries / Categories / Bouquets */}
         <aside
           aria-label={
@@ -263,13 +269,13 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                 ? 'Liste des bouquets'
                 : 'Liste des catégories'
           }
-          className="w-[41%] sm:w-[168px] lg:w-[196px] xl:w-[216px] h-full flex flex-col border-r border-[#22252A] bg-[#0B0D10] shrink-0"
+          className="w-[38%] sm:w-[164px] lg:w-[210px] xl:w-[240px] h-full flex flex-col bg-[#0E1116] shrink-0"
         >
           {/* Compact 2-Button Mode Switch (Pays | Catég. / Bouquets) */}
           <div
             role="group"
             aria-label="Trier les chaînes"
-            className="p-1.5 border-b border-[#22252A] bg-[#111316] grid grid-cols-2 gap-1 shrink-0"
+            className="grid grid-cols-2 shrink-0"
           >
             <button
               type="button"
@@ -277,14 +283,13 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
               data-tv-index={0}
               aria-pressed={browseMode === 'country'}
               onClick={() => onSelectBrowseMode('country')}
-              className={`h-8 px-1.5 text-[11px] font-semibold border inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+              className={`h-11 px-1.5 text-sm font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
                 browseMode === 'country'
-                  ? 'border-[#D9381E] bg-[#D9381E]/20 text-white'
-                  : 'border-[#262A32] bg-[#16191F] text-[#A4A8B2] hover:text-white'
+                  ? 'bg-[#F3F2EE] text-[#08090B]'
+                  : 'bg-[#171B22] text-[#B5B9C2] hover:text-white'
               }`}
             >
-              <Globe className="w-3 h-3 text-[#F04E32] shrink-0" />
-              <span>Pays</span>
+                            <span>Pays</span>
             </button>
 
             <button
@@ -293,14 +298,13 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
               data-tv-index={1}
               aria-pressed={browseMode === 'category'}
               onClick={() => onSelectBrowseMode('category')}
-              className={`h-8 px-1.5 text-[11px] font-semibold border inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+              className={`h-11 px-1.5 text-sm font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
                 browseMode === 'category'
-                  ? 'border-[#D9381E] bg-[#D9381E]/20 text-white'
-                  : 'border-[#262A32] bg-[#16191F] text-[#A4A8B2] hover:text-white'
+                  ? 'bg-[#F3F2EE] text-[#08090B]'
+                  : 'bg-[#171B22] text-[#B5B9C2] hover:text-white'
               }`}
             >
-              <Layers className="w-3 h-3 shrink-0" />
-              <span className="truncate">{secondaryModeLabel}</span>
+                            <span className="truncate">{secondaryModeLabel}</span>
             </button>
           </div>
 
@@ -316,7 +320,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                   ? 'Bouquets fournisseur'
                   : 'Catégories TV'
             }
-            className="flex-1 overflow-y-auto divide-y divide-[#171A20] thin-scrollbar"
+            className="flex-1 overflow-y-auto thin-scrollbar"
           >
             {filterTabs.map((item, idx) => {
               const isSelected =
@@ -344,7 +348,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                       onSelectCategory(item.value as TvCategory);
                     }
                   }}
-                  className={`w-full min-h-[40px] px-2.5 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
+                  className={`w-full min-h-[44px] px-3 py-2 text-left text-sm font-medium flex items-center justify-between gap-2 transition-colors ${
                     isSelected
                       ? 'bg-[#D9381E] text-white'
                       : 'bg-transparent text-[#C8CBD2] hover:bg-[#15181F] hover:text-white'
@@ -358,7 +362,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                   </span>
                   {item.count !== undefined && (
                     <span
-                      className={`text-[10px] font-mono-num shrink-0 ${
+                      className={`text-xs font-mono-num shrink-0 ${
                         isSelected ? 'text-white/90' : 'text-[#7E828C]'
                       }`}
                     >
@@ -388,23 +392,23 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
         {/* COLUMN 2: Vertical Numbered Channel List */}
         <aside
           aria-label="Liste des chaînes TV"
-          className="w-[59%] sm:w-[228px] lg:w-[268px] xl:w-[300px] h-full flex flex-col bg-[#0D0F12] shrink-0"
+          className="w-[62%] sm:w-[260px] lg:w-[320px] xl:w-[380px] h-full flex flex-col bg-[#0E1116] shrink-0"
         >
           {/* Active Country / Category Header */}
-          <div className="h-[40px] px-2.5 border-b border-[#22252A] bg-[#111316] flex items-center justify-between gap-2 shrink-0">
-            <span className="text-xs font-semibold text-[#F3F2EE] truncate">
+          <div className="h-11 px-3 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-sm font-semibold text-[#F3F2EE] truncate">
               {catalogMode === 'xtream_only' && activeXtreamName && activeFilterHeading === 'Tous les pays'
                 ? activeXtreamName
                 : activeFilterHeading}
             </span>
-            <span className="text-[11px] font-mono-num text-[#8E929B] shrink-0">
-              {displayedChannels.length} ch.
+            <span className="text-xs font-mono-num text-[#9BA0AB] shrink-0">
+              {displayedChannels.length}
             </span>
           </div>
 
           {/* Fast Live Channel Search Bar */}
           {onSearchQueryChange && (
-            <div className="px-2 py-1.5 border-b border-[#22252A] bg-[#0B0D10] shrink-0">
+            <div className="px-2 pb-2 shrink-0">
               <div className="relative flex items-center">
                 <Search
                   aria-hidden="true"
@@ -434,10 +438,10 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                       e.currentTarget.blur();
                     }
                   }}
-                  placeholder="Rechercher une chaîne..."
+                  placeholder="Rechercher"
                   aria-label="Rechercher une chaîne TV en direct"
                   data-testid="live-channel-search-input"
-                  className="w-full h-8 pl-8 pr-7 bg-[#13161C] border border-[#262A32] focus:border-[#D9381E] text-xs text-[#F3F2EE] placeholder:text-[#7E828C] focus:outline-none transition-colors"
+                  className="w-full h-10 pl-9 pr-8 bg-[#171B22] text-sm text-[#F3F2EE] placeholder:text-[#7E828C] focus:outline-none transition-colors"
                 />
                 {hasSearch && (
                   <button
@@ -460,7 +464,11 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
           {/* Single-button-per-row Channel List for 100% reliable Fire TV D-pad */}
           <div
             ref={channelListRef}
-            className="flex-1 overflow-y-auto divide-y divide-[#1A1D23] thin-scrollbar"
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (el.scrollTop + el.clientHeight > el.scrollHeight - 600) reachRow(rowCount);
+            }}
+            className="flex-1 overflow-y-auto thin-scrollbar"
           >
             {displayedChannels.length === 0 ? (
               <div className="p-5 text-center space-y-3">
@@ -485,7 +493,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                 </button>
               </div>
             ) : (
-              displayedChannels.map((ch, idx) => {
+              displayedChannels.slice(0, rowCount).map((ch, idx) => {
                 const isActive = !activeReplay && ch.id === activeChannel?.id;
                 const isRowFav = favoriteIds.has(ch.id);
                 const liveProg = getCurrentProgramForChannel(epgPrograms, ch.id);
@@ -501,13 +509,13 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                     {showHeader && (
                       <div
                         data-testid={`country-divider-${countryLabel}`}
-                        className="px-2.5 py-1 bg-[#13161C] border-t border-[#22262E] flex items-center justify-between gap-2 select-none"
+                        className="px-3 pt-3 pb-1 flex items-center justify-between gap-2 select-none"
                       >
-                        <span className="font-display text-[10px] font-bold uppercase tracking-wider text-[#F04E32] truncate">
+                        <span className="text-xs font-semibold text-[#FF5A36] truncate">
                           {countryLabel}
                         </span>
-                        <span className="text-[10px] font-mono-num text-[#8E929B] shrink-0">
-                          {countryMeta ? `${countryMeta.code} · ${countryMeta.count}` : ch.countryCode}
+                        <span className="text-xs font-mono-num text-[#9BA0AB] shrink-0">
+                          {countryMeta ? countryMeta.count : ""}
                         </span>
                       </div>
                     )}
@@ -517,16 +525,19 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                       data-tv-index={idx}
                       data-tv-active={isActive ? 'true' : undefined}
                       aria-current={isActive ? 'true' : undefined}
-                      onFocus={(e) => e.currentTarget.scrollIntoView({ block: 'nearest' })}
+                      onFocus={(e) => {
+                        reachRow(idx);
+                        e.currentTarget.scrollIntoView({ block: 'nearest' });
+                      }}
                       onClick={() => handleChannelActivate(ch)}
-                      className={`w-full min-h-[48px] px-2.5 py-2 text-left flex items-center gap-2.5 transition-colors ${
+                      className={`w-full min-h-[56px] px-3 py-2 text-left flex items-center gap-2.5 transition-colors ${
                         isActive
-                          ? 'bg-[#1D2129] text-white'
+                          ? 'bg-[#232833] text-white'
                           : 'bg-transparent text-[#D8DBE2] hover:bg-[#15181E]'
                       }`}
                     >
                       <span
-                        className={`w-6 text-[11px] font-mono-num shrink-0 flex items-center justify-center ${
+                        className={`min-w-8 text-xs font-mono-num shrink-0 flex items-center justify-center ${
                           isActive ? 'text-[#F04E32] font-bold' : 'text-[#7E828C]'
                         }`}
                       >
@@ -536,18 +547,18 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1.5">
                           <span
-                            className={`text-[13px] font-semibold truncate ${
+                            className={`text-[15px] font-medium truncate ${
                               isActive ? 'text-white' : 'text-[#EAECEF]'
                             }`}
                           >
                             {ch.name}
                           </span>
-                          <span className="text-[10px] font-mono-num text-[#8E929B] shrink-0">
+                          <span className="text-[11px] font-mono-num text-[#8E929B] shrink-0">
                             {ch.quality}
                           </span>
                         </div>
 
-                        <p className="text-[11px] text-[#8E929B] truncate mt-0.5">
+                        <p className="text-xs text-[#9BA0AB] truncate mt-0.5">
                           {liveProg ? liveProg.title : `${ch.category} · ${countryLabel}`}
                         </p>
                       </div>
@@ -567,13 +578,9 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
         </aside>
       </div>
 
-      {/* COLUMN 3 (RIGHT): Live TV Screen + Clean Broadcast Action Dock */}
-      <section
-        aria-label="Écran TV en direct"
-        className="flex-1 min-w-0 h-[46%] sm:h-full flex flex-col bg-[#08090B]"
-      >
-        {/* Video Viewport */}
-        <div className="flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden">
+      {/* Right: preview on top, what is on now underneath */}
+      <section aria-label="Écran TV en direct" className="flex-1 min-w-0 h-[46%] sm:h-full flex flex-col sm:gap-3">
+        <div className="flex-1 sm:flex-none sm:aspect-video min-h-0 sm:max-h-[72%] bg-black overflow-hidden">
           <VideoPlayer
             channel={activeChannel}
             channelIndex={activeChannelIndex}
@@ -599,53 +606,49 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
           />
         </div>
 
-        {/* Slim 1-Line Broadcast Info Footer */}
-        <div
-          data-testid="tv-channel-info-bar"
-          className="shrink-0 border-t border-[#1C1F26] bg-[#0D0F13] px-4 py-2 flex items-center justify-between gap-3 min-h-[42px]"
-        >
-          <div className="flex items-baseline gap-2.5 min-w-0 flex-1">
-            <span className="font-mono-num text-xs font-bold text-[#F04E32] shrink-0">
-              {activeReplay ? 'VOD' : chNum}
-            </span>
-            <h1 className="font-display text-base font-semibold uppercase tracking-wide text-[#F3F2EE] truncate">
-              {activeReplay
-                ? activeReplay.title
-                : activeChannel?.name || 'Sélectionnez une chaîne'}
+        <div data-testid="tv-channel-info-bar" className="sm:flex-1 min-h-0 overflow-hidden bg-[#0E1116] px-4 py-2 sm:py-3 flex flex-col gap-2">
+          <div className="flex items-baseline gap-3 min-w-0">
+            {!activeReplay && <span className="font-mono-num text-base font-semibold text-[#FF5A36] shrink-0">{chNum}</span>}
+            <h1 className="font-display text-xl font-semibold truncate">
+              {activeReplay ? activeReplay.title : activeChannel?.name || 'Choisissez une chaîne'}
             </h1>
-            {activeReplay ? (
-              <span className="hidden md:inline text-xs text-[#8E929B] truncate">
-                · {activeReplay.competition}
-              </span>
-            ) : (
-              activeChannel && (
-                <span className="hidden md:inline text-xs text-[#8E929B] truncate">
-                  · {activeChannel.country} · <span className="font-mono-num">{activeChannel.quality}</span>
-                </span>
-              )
-            )}
+            {isFav && !activeReplay && <Star aria-label="Favori" className="w-4 h-4 text-amber-400 fill-current shrink-0 self-center" />}
+            <span className="text-sm text-[#9BA0AB] truncate">
+              {activeReplay ? activeReplay.competition : activeChannel ? `${activeChannel.country} · ${activeChannel.quality}` : ''}
+            </span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0 max-w-[45%]">
-            {(currentProgram || nextProgram || (activeXtreamExpLabel && catalogMode === 'xtream_only')) && (
-              <span className="hidden lg:inline text-xs text-[#8E929B] truncate">
-                {currentProgram
-                  ? `${currentProgram.title} (${formatHourMinute(currentProgram.startIso)}–${formatHourMinute(currentProgram.endIso)})`
-                  : nextProgram
-                    ? `À suivre : ${nextProgram.title}`
-                    : activeXtreamExpLabel}
-              </span>
-            )}
+          {!activeReplay && currentProgram && (
+            <div className="hidden sm:block">
+              <p className="text-sm truncate">
+                <span className="font-mono-num text-[#9BA0AB] mr-2">
+                  {formatHourMinute(currentProgram.startIso)} – {formatHourMinute(currentProgram.endIso)}
+                </span>
+                {currentProgram.title}
+              </p>
+              <div className="mt-1.5 h-1 bg-[#232833]">
+                <div className="h-full bg-[#D9381E]" style={{ width: `${computeProgramMetrics(currentProgram).progressPercent}%` }} />
+              </div>
+            </div>
+          )}
+          {!activeReplay && nextProgram && (
+            <p className="hidden sm:block text-sm text-[#9BA0AB] truncate">
+              <span className="font-mono-num mr-2">{formatHourMinute(nextProgram.startIso)}</span>
+              {nextProgram.title}
+            </p>
+          )}
 
+          <div className="hidden sm:flex mt-auto items-center justify-between gap-3 text-sm text-[#9BA0AB]">
+            <span className="truncate">OK sur la chaîne en cours : plein écran</span>
             {!activeReplay && canRefreshXtream && onRefreshXtream && (
               <button
                 type="button"
                 disabled={isRefreshingXtream}
                 onClick={onRefreshXtream}
-                className="px-2.5 h-7 bg-white/10 hover:bg-white/15 text-[#E5E7EB] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60"
+                className="h-9 px-3 bg-[#171B22] text-[#E5E7EB] inline-flex items-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                <RefreshCw className={`w-3 h-3 ${isRefreshingXtream ? 'animate-spin' : ''}`} />
-                <span>Actualiser</span>
+                <RefreshCw className={`w-4 h-4 ${isRefreshingXtream ? 'animate-spin' : ''}`} />
+                {isRefreshingXtream ? 'Actualisation…' : 'Actualiser'}
               </button>
             )}
           </div>

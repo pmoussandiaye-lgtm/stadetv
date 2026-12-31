@@ -197,7 +197,7 @@ export function classifyCastMediaUrl(rawInput: string): ClassifiedCastUrl {
 }
 
 export const DEFAULT_XALAM_CLOUD_ORIGIN =
-  'https://ais-pre-tmlazywbzbbg7gn26uxkrh-663313020307.us-east1.run.app';
+  'https://stadetv-pro.ai.studio';
 
 export interface SimpleLocationLike {
   protocol: string;

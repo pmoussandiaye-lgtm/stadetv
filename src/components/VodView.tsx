@@ -1,64 +1,84 @@
-import React, { useMemo, useState } from 'react';
-import { Clapperboard, Film, Loader2, Play, Search, Tv2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, Play, Search, X } from 'lucide-react';
 import type { ReplayItem, SeriesEpisode, VodMovieItem, VodSeriesItem } from '../types/iptv';
 import { SPORT_BACKDROPS } from '../data/mediaAssets';
+import { useGrowingCount, useTvLocalDialog } from '../utils/tvLocalDialog';
 
 interface VodViewProps {
   movies: VodMovieItem[];
   series: VodSeriesItem[];
+  tab: 'movies' | 'series';
+  onChangeTab: (tab: 'movies' | 'series') => void;
   resumeMap: Record<string, number>;
   onPlayVod: (item: ReplayItem) => void;
   onLoadXtreamSeriesEpisodes?: (seriesItem: VodSeriesItem) => Promise<SeriesEpisode[]>;
   onOpenSources: () => void;
 }
 
+const ALL = 'Tous';
+const RESUME = '__RESUME__';
+/** Where the viewer was, so Back from a film returns to the same poster. */
+let lastPlace = { tab: '', category: ALL, id: '' };
+const episodeCode = (ep: SeriesEpisode) =>
+  `S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')}`;
+
+/** Films and series: categories on the left, posters on the right, everything reachable with the remote. */
 export const VodView: React.FC<VodViewProps> = ({
   movies,
   series,
+  tab,
+  onChangeTab,
   resumeMap,
   onPlayVod,
   onLoadXtreamSeriesEpisodes,
   onOpenSources,
 }) => {
-  const [tab, setTab] = useState<'movies' | 'series'>('movies');
   const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('Tous');
-  const [resumeOnly, setResumeOnly] = useState(false);
-  const [expandedSeriesId, setExpandedSeriesId] = useState<string | null>(null);
-  const [loadingSeriesId, setLoadingSeriesId] = useState<string | null>(null);
-  const [loadedEpisodesMap, setLoadedEpisodesMap] = useState<Record<string, SeriesEpisode[]>>({});
+  const [category, setCategory] = useState(() => (lastPlace.tab === tab ? lastPlace.category : ALL));
+  const [openSeries, setOpenSeries] = useState<VodSeriesItem | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadedEpisodes, setLoadedEpisodes] = useState<Record<string, SeriesEpisode[]>>({});
 
-  const categories = useMemo(() => {
-    const items = tab === 'movies' ? movies : series;
-    const set = new Set(items.map((i) => i.categoryName));
-    return ['Tous', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'))];
-  }, [tab, movies, series]);
+  useTvLocalDialog(openSeries !== null, () => setOpenSeries(null));
 
-  const inProgressMoviesCount = useMemo(
-    () => movies.filter((m) => (resumeMap[`vod-movie-${m.id}`] || 0) > 10).length,
-    [movies, resumeMap]
+  // The remote needs a starting point: the first poster, or the Films/Series tab when there is none
+  const rootRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => {
+      const root = rootRef.current;
+      if (!root || root.contains(document.activeElement)) return;
+      (root.querySelector<HTMLElement>('[data-vod-last="true"]') ||
+        root.querySelector<HTMLElement>('[data-testid="vod-card"]') || root.querySelector<HTMLElement>('[role="tab"]'))?.focus();
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, []);
+
+  const items: Array<VodMovieItem | VodSeriesItem> = tab === 'movies' ? movies : series;
+  const resumeOf = (id: string) => resumeMap[`vod-movie-${id}`] || 0;
+  const resumeCount = useMemo(
+    () => (tab === 'movies' ? movies.filter((m) => (resumeMap[`vod-movie-${m.id}`] || 0) > 10).length : 0),
+    [tab, movies, resumeMap]
   );
 
-  const filteredMovies = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return movies.filter((m) => {
-      if (resumeOnly && (resumeMap[`vod-movie-${m.id}`] || 0) <= 10) return false;
-      if (selectedCategory !== 'Tous' && m.categoryName !== selectedCategory) return false;
-      if (q && !`${m.title} ${m.categoryName} ${m.synopsis}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [movies, search, selectedCategory, resumeOnly, resumeMap]);
+  const categories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const i of items) counts.set(i.categoryName, (counts.get(i.categoryName) || 0) + 1);
+    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0], 'fr'));
+  }, [items]);
 
-  const filteredSeries = useMemo(() => {
+  const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return series.filter((s) => {
-      if (selectedCategory !== 'Tous' && s.categoryName !== selectedCategory) return false;
-      if (q && !`${s.title} ${s.categoryName} ${s.synopsis}`.toLowerCase().includes(q)) return false;
-      return true;
+    return items.filter((i) => {
+      if (category === RESUME) {
+        if ((resumeMap[`vod-movie-${i.id}`] || 0) <= 10) return false;
+      } else if (category !== ALL && i.categoryName !== category) return false;
+      return !q || i.title.toLowerCase().includes(q);
     });
-  }, [series, search, selectedCategory]);
+  }, [items, search, category, resumeMap]);
 
-  const handlePlayMovie = (movie: VodMovieItem) => {
+  const [count, reach] = useGrowingCount(shown.length, `${tab}|${category}|${search}`, 60, shown.findIndex((i) => i.id === lastPlace.id) + 20);
+
+  const playMovie = (movie: VodMovieItem) =>
     onPlayVod({
       id: `vod-movie-${movie.id}`,
       channelId: movie.sourceId,
@@ -74,14 +94,13 @@ export const VodView: React.FC<VodViewProps> = ({
       backdropKey: movie.backdropKey,
       quality: movie.quality,
     });
-  };
 
-  const handlePlayEpisode = (s: VodSeriesItem, ep: SeriesEpisode) => {
+  const playEpisode = (s: VodSeriesItem, ep: SeriesEpisode) =>
     onPlayVod({
       id: `vod-ep-${s.id}-${ep.id}`,
       channelId: s.sourceId,
       channelName: s.title,
-      title: `S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')} — ${ep.title}`,
+      title: `${episodeCode(ep)} — ${ep.title}`,
       competition: s.categoryName,
       category: 'Cinéma & Séries',
       country: s.language,
@@ -91,346 +110,201 @@ export const VodView: React.FC<VodViewProps> = ({
       backdropKey: s.backdropKey,
       quality: '1080p',
     });
+
+  const openSeriesDialog = async (s: VodSeriesItem) => {
+    setOpenSeries(s);
+    if (s.episodes.length > 0 || loadedEpisodes[s.id] || !onLoadXtreamSeriesEpisodes) return;
+    setLoading(true);
+    try {
+      const eps = await onLoadXtreamSeriesEpisodes(s);
+      if (eps.length > 0) setLoadedEpisodes((prev) => ({ ...prev, [s.id]: eps }));
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleToggleSeries = async (s: VodSeriesItem) => {
-    if (expandedSeriesId === s.id) {
-      setExpandedSeriesId(null);
-      return;
-    }
-    setExpandedSeriesId(s.id);
-    if (s.episodes.length === 0 && !loadedEpisodesMap[s.id] && onLoadXtreamSeriesEpisodes) {
-      setLoadingSeriesId(s.id);
-      try {
-        const eps = await onLoadXtreamSeriesEpisodes(s);
-        setLoadedEpisodesMap((prev) => ({ ...prev, [s.id]: eps }));
-      } finally {
-        setLoadingSeriesId(null);
-      }
-    }
-  };
+  const episodes = openSeries ? (openSeries.episodes.length > 0 ? openSeries.episodes : loadedEpisodes[openSeries.id] || []) : [];
+  const categoryButton = (value: string, label: string, n: number) => (
+    <button
+      key={value}
+      type="button"
+      aria-pressed={category === value}
+      onClick={() => setCategory(value)}
+      className={`w-full min-h-[44px] shrink-0 px-3 text-left text-sm font-medium flex items-center justify-between gap-2 ${
+        category === value ? 'bg-[#D9381E] text-white' : 'text-[#C8CBD2] hover:bg-[#1A1E26]'
+      }`}
+    >
+      <span className="truncate">{label}</span>
+      <span className="text-xs font-mono-num opacity-80">{n}</span>
+    </button>
+  );
 
   return (
-    <section aria-label="Catalogue VOD Films et Séries" className="space-y-4">
-      <div className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316] p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div>
-            <h1 className="font-display text-2xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE]">
-              VOD — Films &amp; Séries
-            </h1>
-            <p className="text-xs text-[#5C5F66] dark:text-[#9699A0] mt-0.5">
-              Catalogue ouvert prêt à lire + import automatique des bibliothèques Films &amp; Séries de votre compte Xtream Codes.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={onOpenSources}
-            className="px-3.5 h-9 border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#16191F] hover:border-[#D9381E] text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] whitespace-nowrap self-start md:self-auto"
-          >
-            Connecter un catalogue Xtream VOD
-          </button>
-        </div>
-
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2 border-t border-[#ECEAE3] dark:border-[#1E2127]">
-          <div className="flex items-center gap-6" role="tablist">
+    <section ref={rootRef} aria-label="Films et séries" className="h-full w-full flex flex-col sm:flex-row gap-2 sm:gap-3 px-2 sm:px-3 pb-3 pt-2">
+      <aside className="sm:w-[210px] max-h-[26%] sm:max-h-none shrink-0 flex flex-col gap-2 min-h-0">
+        <div role="tablist" className="grid grid-cols-2 gap-1 shrink-0">
+          {(['movies', 'series'] as const).map((t) => (
             <button
+              key={t}
               type="button"
               role="tab"
-              aria-selected={tab === 'movies'}
+              aria-selected={tab === t}
               onClick={() => {
-                setTab('movies');
-                setSelectedCategory('Tous');
+                onChangeTab(t);
+                setCategory(ALL);
               }}
-              className={`relative pb-2 text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
-                tab === 'movies'
-                  ? 'text-[#121316] dark:text-[#F3F2EE]'
-                  : 'text-[#5C5F66] dark:text-[#8E929B]'
-              }`}
+              className={`h-11 text-sm font-semibold ${tab === t ? 'bg-[#F3F2EE] text-[#08090B]' : 'bg-[#12151B] text-[#B5B9C2]'}`}
             >
-              <Film className="w-3.5 h-3.5" />
-              <span>Films ({movies.length})</span>
-              {tab === 'movies' && <span className="absolute bottom-0 inset-x-0 h-[2px] bg-[#D9381E]" />}
+              {t === 'movies' ? 'Films' : 'Séries'}
             </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'series'}
-              onClick={() => {
-                setTab('series');
-                setSelectedCategory('Tous');
-              }}
-              className={`relative pb-2 text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
-                tab === 'series'
-                  ? 'text-[#121316] dark:text-[#F3F2EE]'
-                  : 'text-[#5C5F66] dark:text-[#8E929B]'
-              }`}
-            >
-              <Tv2 className="w-3.5 h-3.5" />
-              <span>Séries ({series.length})</span>
-              {tab === 'series' && <span className="absolute bottom-0 inset-x-0 h-[2px] bg-[#D9381E]" />}
-            </button>
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#7E828C] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Rechercher un film, une série..."
-                className="w-full sm:w-64 h-9 pl-8 pr-3 text-xs border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#0B0C0E] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
-              />
-            </div>
-
-            <select
-              aria-label="Filtrer par catégorie VOD"
-              value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="h-9 px-2.5 text-xs border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#0B0C0E] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
-            >
-              {categories.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-
-            {tab === 'movies' && inProgressMoviesCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setResumeOnly((v) => !v)}
-                aria-pressed={resumeOnly}
-                className={`h-9 px-3 border text-xs font-semibold whitespace-nowrap transition-colors ${
-                  resumeOnly
-                    ? 'border-[#D9381E] bg-[#D9381E] text-white'
-                    : 'border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#16191F] text-[#121316] dark:text-[#F3F2EE] hover:border-[#D9381E]'
-                }`}
-              >
-                En cours ({inProgressMoviesCount})
-              </button>
-            )}
-          </div>
+          ))}
         </div>
-      </div>
+        <div data-tv-column className="flex-1 min-h-0 overflow-y-auto thin-scrollbar bg-[#0E1116]">
+          {categoryButton(ALL, tab === 'movies' ? 'Tous les films' : 'Toutes les séries', items.length)}
+          {resumeCount > 0 && categoryButton(RESUME, 'Reprendre', resumeCount)}
+          {categories.map(([name, n]) => categoryButton(name, name, n))}
+        </div>
+      </aside>
 
-      {tab === 'movies' && (
-        filteredMovies.length === 0 ? (
-          <div className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316] p-8 text-center space-y-3">
-            <p className="text-sm font-medium text-[#121316] dark:text-[#F3F2EE]">
-              Aucun film disponible pour cette sélection.
-            </p>
-            <p className="text-xs text-[#5C5F66] dark:text-[#9699A0]">
-              Réinitialisez les filtres ou actualisez votre compte Xtream Codes pour charger vos films VOD.
-            </p>
-            {(search || selectedCategory !== 'Tous' || resumeOnly) && (
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
+        <div className="relative shrink-0">
+          <Search aria-hidden="true" className="w-4 h-4 text-[#7E828C] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="search"
+            aria-label={tab === 'movies' ? 'Rechercher un film' : 'Rechercher une série'}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={tab === 'movies' ? 'Rechercher un film' : 'Rechercher une série'}
+            className="w-full h-11 pl-10 pr-3 text-sm bg-[#12151B] text-[#F3F2EE] placeholder:text-[#7E828C] focus:outline-none"
+          />
+        </div>
+
+        <div data-tv-column className="flex-1 min-h-0 overflow-y-auto thin-scrollbar p-1" onScroll={(e) => {
+          const el = e.currentTarget;
+          if (el.scrollTop + el.clientHeight > el.scrollHeight - 600) reach(count);
+        }}>
+          {shown.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center gap-4 text-center">
+              <p className="text-base text-[#C8CBD2]">
+                {items.length === 0
+                  ? tab === 'movies'
+                    ? 'Aucun film dans cette source.'
+                    : 'Aucune série dans cette source.'
+                  : 'Aucun résultat pour cette recherche.'}
+              </p>
               <button
                 type="button"
                 onClick={() => {
+                  if (items.length === 0) return onOpenSources();
                   setSearch('');
-                  setSelectedCategory('Tous');
-                  setResumeOnly(false);
+                  setCategory(ALL);
                 }}
-                className="px-4 py-2 bg-[#121316] dark:bg-[#F3F2EE] text-white dark:text-[#08090B] text-xs font-semibold"
+                className="h-11 px-5 bg-[#D9381E] text-white text-sm font-semibold"
               >
-                Tout afficher
+                {items.length === 0 ? 'Ajouter une source' : 'Tout afficher'}
               </button>
-            )}
-          </div>
-        ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredMovies.map((movie) => {
-            const resumeSec = resumeMap[`vod-movie-${movie.id}`] || 0;
-            const pct = Math.min(100, Math.round((resumeSec / Math.max(1, movie.durationMinutes * 60)) * 100));
-            return (
-              <article
-                key={movie.id}
-                className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316] flex flex-col justify-between overflow-hidden"
-              >
-                <div>
-                  <div className="relative aspect-video bg-black overflow-hidden">
-                    <img
-                      src={movie.posterUrl || SPORT_BACKDROPS[movie.backdropKey]}
-                      alt={movie.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover opacity-80"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
-                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 text-[10px] font-mono-num uppercase text-white">
-                      <span className="px-1.5 py-0.5 bg-black/75 border border-white/20">{movie.quality}</span>
-                      {movie.year && <span className="px-1.5 py-0.5 bg-black/75">{movie.year}</span>}
-                    </div>
-                    {movie.rating && (
-                      <span className="absolute top-2.5 right-2.5 px-1.5 py-0.5 bg-[#D9381E] text-white text-[10px] font-mono-num font-semibold">
-                        ★ {movie.rating}
-                      </span>
-                    )}
-                    {resumeSec > 5 && (
-                      <div className="absolute bottom-0 inset-x-0 h-1 bg-white/25">
-                        <div className="h-full bg-[#D9381E]" style={{ width: `${pct}%` }} />
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="p-4 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#5C5F66] dark:text-[#8E929B]">
-                      <span className="font-medium truncate">{movie.categoryName}</span>
-                      <span className="font-mono-num shrink-0">{movie.durationMinutes} min</span>
-                    </div>
-                    <h2 className="font-display text-lg font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE] line-clamp-1">
-                      {movie.title}
-                    </h2>
-                    <p className="text-xs text-[#5C5F66] dark:text-[#9699A0] line-clamp-2 leading-relaxed">
-                      {movie.synopsis}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="px-4 pb-4 pt-2 flex items-center justify-between gap-2 border-t border-[#ECEAE3] dark:border-[#1E2127]">
-                  <span className="text-[11px] text-[#7E828C] truncate">{movie.sourceName}</span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 sm:grid-cols-[repeat(auto-fill,minmax(120px,1fr))] lg:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+              {shown.slice(0, count).map((item, idx) => {
+                const isMovie = tab === 'movies';
+                const seen = isMovie ? resumeOf(item.id) : 0;
+                const pct = isMovie
+                  ? Math.min(100, Math.round((seen / Math.max(1, (item as VodMovieItem).durationMinutes * 60)) * 100))
+                  : 0;
+                return (
                   <button
+                    key={item.id}
                     type="button"
-                    onClick={() => handlePlayMovie(movie)}
-                    className="px-3.5 h-9 bg-[#121316] dark:bg-[#F3F2EE] text-white dark:text-[#08090B] hover:opacity-90 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    data-tv-card="true"
+                    data-testid="vod-card"
+                    data-vod-last={lastPlace.tab === tab && lastPlace.id === item.id ? 'true' : undefined}
+                    onFocus={() => reach(idx)}
+                    onClick={() => {
+                      lastPlace = { tab, category, id: item.id };
+                      if (isMovie) playMovie(item as VodMovieItem);
+                      else void openSeriesDialog(item as VodSeriesItem);
+                    }}
+                    className="text-left bg-[#12151B] flex flex-col"
                   >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>{resumeSec > 10 ? 'Reprendre' : 'Regarder'}</span>
-                  </button>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-        )
-      )}
-
-      {tab === 'series' && (
-        filteredSeries.length === 0 ? (
-          <div className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316] p-8 text-center space-y-3">
-            <p className="text-sm font-medium text-[#121316] dark:text-[#F3F2EE]">
-              Aucune série disponible pour cette sélection.
-            </p>
-            <p className="text-xs text-[#5C5F66] dark:text-[#9699A0]">
-              Connectez ou actualisez votre compte Xtream Codes pour charger votre catalogue de séries.
-            </p>
-          </div>
-        ) : (
-        <div className="space-y-3">
-          {filteredSeries.map((s) => {
-            const isExpanded = expandedSeriesId === s.id;
-            const episodes = s.episodes.length > 0 ? s.episodes : loadedEpisodesMap[s.id] || [];
-            return (
-              <article
-                key={s.id}
-                className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316]"
-              >
-                <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex items-start gap-4 min-w-0">
-                    <div className="w-24 aspect-video bg-black shrink-0 overflow-hidden border border-[#DDDCD5] dark:border-[#22252A]">
+                    <span className="relative block w-full aspect-[2/3] bg-[#1A1E26] overflow-hidden">
                       <img
-                        src={s.posterUrl || SPORT_BACKDROPS[s.backdropKey]}
-                        alt={s.title}
+                        src={item.posterUrl || SPORT_BACKDROPS[item.backdropKey]}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        onError={(e) => {
+                          e.currentTarget.style.visibility = 'hidden';
+                        }}
+                        className={`w-full h-full object-cover ${item.posterUrl ? '' : 'opacity-40'}`}
                       />
-                    </div>
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#5C5F66] dark:text-[#8E929B]">
-                        <span className="font-semibold text-[#D9381E]">{s.categoryName}</span>
-                        {s.year && <span className="font-mono-num">· {s.year}</span>}
-                        {s.rating && <span className="font-mono-num">· ★ {s.rating}</span>}
-                        <span>· {s.sourceName}</span>
-                      </div>
-                      <h2 className="font-display text-xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE] truncate">
-                        {s.title}
-                      </h2>
-                      <p className="text-xs text-[#5C5F66] dark:text-[#9699A0] line-clamp-2">
-                        {s.synopsis}
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSeries(s)}
-                    className="px-4 h-9 bg-[#121316] dark:bg-[#F3F2EE] text-white dark:text-[#08090B] text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 self-start sm:self-center"
-                  >
-                    <Clapperboard className="w-3.5 h-3.5" />
-                    <span>{isExpanded ? 'Masquer épisodes' : `Voir épisodes (${episodes.length || 'Xtream'})`}</span>
+                      {item.rating && Number(item.rating) > 0 && (
+                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 bg-black/75 text-white text-xs font-mono-num">
+                          ★ {Number(item.rating).toFixed(1)}
+                        </span>
+                      )}
+                      {seen > 10 && (
+                        <span className="absolute bottom-0 inset-x-0 h-1.5 bg-white/25">
+                          <span className="block h-full bg-[#D9381E]" style={{ width: `${pct}%` }} />
+                        </span>
+                      )}
+                    </span>
+                    <span className="block px-2 py-2 text-sm font-medium leading-snug line-clamp-2 min-h-[52px] text-[#EAECEF]">{item.title}</span>
                   </button>
-                </div>
-
-                {isExpanded && (
-                  <div className="border-t border-[#ECEAE3] dark:border-[#1E2127] bg-[#FAF9F6] dark:bg-[#0B0C0E] divide-y divide-[#ECEAE3] dark:divide-[#1D2026]">
-                    {loadingSeriesId === s.id ? (
-                      <div className="p-4 text-xs text-[#5C5F66] dark:text-[#8E929B] flex items-center gap-2">
-                        <Loader2 className="w-4 h-4 animate-spin text-[#D9381E]" />
-                        Chargement des saisons et épisodes depuis le serveur Xtream...
-                      </div>
-                    ) : episodes.length === 0 ? (
-                      <div className="p-4 text-xs text-[#5C5F66] dark:text-[#8E929B]">
-                        Aucun épisode disponible pour cette série.
-                      </div>
-                    ) : (
-                      episodes.map((ep) => {
-                        const epResumeSec = resumeMap[`vod-ep-${s.id}-${ep.id}`] || 0;
-                        const epPct = Math.min(
-                          100,
-                          Math.round((epResumeSec / Math.max(1, ep.durationMinutes * 60)) * 100)
-                        );
-                        return (
-                        <div
-                          key={ep.id}
-                          className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F3F2EE] dark:hover:bg-[#14171D] transition-colors"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] truncate">
-                              <span className="font-mono-num text-[#D9381E] mr-2">
-                                S{String(ep.seasonNumber).padStart(2, '0')}E{String(ep.episodeNumber).padStart(2, '0')}
-                              </span>
-                              {ep.title}
-                            </p>
-                            {ep.synopsis && (
-                              <p className="text-[11px] text-[#5C5F66] dark:text-[#8E929B] truncate mt-0.5">
-                                {ep.synopsis}
-                              </p>
-                            )}
-                            {epResumeSec > 10 && (
-                              <div className="mt-1.5 flex items-center gap-2 max-w-[200px]">
-                                <div className="flex-1 h-1 bg-[#DDDCD5] dark:bg-[#25282E]">
-                                  <div className="h-full bg-[#D9381E]" style={{ width: `${epPct}%` }} />
-                                </div>
-                                <span className="text-[10px] font-mono-num text-[#D9381E]">{epPct}%</span>
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-3 shrink-0">
-                            <span className="text-[11px] font-mono-num text-[#7E828C]">
-                              {ep.durationMinutes} min
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handlePlayEpisode(s, ep)}
-                              className="px-3 h-8 border border-[#121316] dark:border-[#F3F2EE] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#121316] hover:text-white dark:hover:bg-[#F3F2EE] dark:hover:text-[#08090B] transition-colors whitespace-nowrap"
-                            >
-                              <Play className="w-3 h-3 fill-current" />
-                              {epResumeSec > 10 ? 'Reprendre' : 'Lire'}
-                            </button>
-                          </div>
-                        </div>
-                        );
-                      })
-                    )}
-                  </div>
-                )}
-              </article>
-            );
-          })}
+                );
+              })}
+            </div>
+          )}
         </div>
-        )
+      </div>
+
+      {openSeries && (
+        <div
+          role="dialog"
+          aria-label={openSeries.title}
+          data-local-dialog="true"
+          className="fixed inset-0 z-50 bg-[#0A0C0F] px-4 sm:px-[5vw] py-5 sm:py-[4.5vh] flex flex-col gap-3"
+        >
+          <div className="flex items-start justify-between gap-4 shrink-0">
+            <div className="min-w-0">
+              <h2 className="font-display text-2xl font-semibold truncate">{openSeries.title}</h2>
+              <p className="text-sm text-[#9BA0AB] line-clamp-2 mt-1 max-w-3xl">{openSeries.synopsis}</p>
+            </div>
+            <button type="button" aria-label="Fermer" onClick={() => setOpenSeries(null)} className="w-11 h-11 shrink-0 inline-flex items-center justify-center bg-[#171B22]">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto thin-scrollbar space-y-1.5 p-1">
+            {loading && (
+              <p className="p-4 text-sm text-[#C8CBD2] flex items-center gap-2">
+                <Loader2 className="w-5 h-5 animate-spin text-[#FF5A36]" /> Chargement des épisodes…
+              </p>
+            )}
+            {!loading && episodes.length === 0 && (
+              <p className="p-4 text-sm text-[#C8CBD2]">
+                Épisodes introuvables. Actualisez votre abonnement depuis l’accueil, puis réessayez.
+              </p>
+            )}
+            {episodes.map((ep) => {
+              const seen = resumeMap[`vod-ep-${openSeries.id}-${ep.id}`] || 0;
+              return (
+                <button
+                  key={ep.id}
+                  type="button"
+                  data-testid="vod-episode"
+                  onClick={() => playEpisode(openSeries, ep)}
+                  className="w-full min-h-[52px] px-4 py-2 bg-[#12151B] hover:bg-[#1A1E26] text-left flex items-center gap-4"
+                >
+                  <Play className="w-4 h-4 fill-current text-[#FF5A36] shrink-0" />
+                  <span className="font-mono-num text-sm text-[#9BA0AB] shrink-0">{episodeCode(ep)}</span>
+                  <span className="flex-1 min-w-0 truncate text-sm font-medium">{ep.title}</span>
+                  <span className="text-sm text-[#9BA0AB] shrink-0">{seen > 10 ? 'Reprendre' : `${ep.durationMinutes} min`}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
     </section>
   );

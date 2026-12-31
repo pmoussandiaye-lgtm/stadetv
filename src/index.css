@@ -146,6 +146,13 @@ html.dark[data-theme-accent]:not([data-theme-accent='obsidian']) .bg-\[\#0D0F12\
   transform: scale(1.02);
 }
 
+.tv-mode [data-tv-card="true"]:focus {
+  outline: 4px solid #ffffff !important;
+  outline-offset: 0 !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6) !important;
+  transform: scale(1.03);
+}
+
 .tv-mode {
   font-size: 104%;
 }

@@ -52,6 +52,7 @@ import {
   pickPreferredAudioTrack,
   type ProPlayerSettings,
 } from '../utils/proSettings';
+import { useTvLocalDialog } from '../utils/tvLocalDialog';
 import { XalamWatermark } from './XalamWatermark';
 import {
   formatDvrDuration,
@@ -63,6 +64,7 @@ import {
   setNativeImmersiveFullscreen,
   startNativeDvr,
   stopNativeDvr,
+  getNativeCapabilities,
 } from '../utils/nativeAndroidBridge';
 
 export interface VideoPlayerPlaybackState {
@@ -205,6 +207,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     totalFrames: 0,
   });
   const osdTimerRef = useRef<number | null>(null);
+  const externalPlayerRef = useRef(false);
+  const triedNativeRef = useRef('');
 
   const activeTitle = replayItem ? replayItem.title : channel?.name || 'Sélectionnez une chaîne';
   const activeUrl = replayItem ? replayItem.streamUrl : channel?.streamUrl || '';
@@ -388,6 +392,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const handleOpenHardwareDecoder = () => {
     if (!activeUrl) return;
     setDvrNotice(null);
+    setMoreMenuOpen(false);
+    externalPlayerRef.current = playerState !== 'error';
+    videoRef.current?.pause();
+    hlsRef.current?.stopLoad();
     if (proSettings.decoderMode === 'apk_external') {
       const res = launchExternalAndroidPlayer(activeUrl, activeTitle);
       if (!res.ok) setDvrNotice(res.message || 'Lecteur externe disponible uniquement sur l’APK Android.');
@@ -459,7 +467,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       window.clearTimeout(osdTimerRef.current);
       osdTimerRef.current = null;
     }
-    if (isFullscreen && isPlaying && playerState !== 'error' && playerState !== 'loading') {
+    if ((isFullscreen || compactTv) && !moreMenuOpen && isPlaying && playerState !== 'error' && playerState !== 'loading') {
       osdTimerRef.current = window.setTimeout(() => {
         setOsdVisible(false);
       }, 4500);
@@ -473,7 +481,53 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         window.clearTimeout(osdTimerRef.current);
       }
     };
-  }, [isFullscreen, isPlaying, playerState, channel?.id, replayItem?.id]);
+  }, [isFullscreen, isPlaying, playerState, channel?.id, replayItem?.id, moreMenuOpen]);
+
+  useTvLocalDialog(moreMenuOpen, () => setMoreMenuOpen(false));
+
+  useEffect(() => {
+    const show = () => pokeOsd();
+    const seek = (e: Event) => {
+      pokeOsd();
+      seekBy(Number((e as CustomEvent<number>).detail) || 0);
+    };
+    const enter = () => {
+      if (!isFullscreen) void toggleFullscreen();
+    };
+    window.addEventListener('xalam:enter-fullscreen', enter);
+    window.addEventListener('xalam:show-osd', show);
+    window.addEventListener('xalam:seek', seek);
+    return () => {
+      window.removeEventListener('xalam:enter-fullscreen', enter);
+      window.removeEventListener('xalam:show-osd', show);
+      window.removeEventListener('xalam:seek', seek);
+    };
+  });
+
+  // Home button or another player on Fire TV: free the stream (one screen per subscription), then come back to it
+  const resumeRef = useRef<'none' | 'live' | 'replay'>('none');
+  useEffect(() => {
+    const pause = () => {
+      const video = videoRef.current;
+      if (!video || resumeRef.current !== 'none') return;
+      if (video.paused && !externalPlayerRef.current) return;
+      resumeRef.current = replayItem ? 'replay' : 'live';
+      video.pause();
+      hlsRef.current?.stopLoad();
+    };
+    const resume = () => {
+      const what = resumeRef.current;
+      resumeRef.current = 'none';
+      externalPlayerRef.current = false;
+      if (what !== 'none') setRetryCount((n) => n + 1);
+    };
+    window.addEventListener('xalam:app-pause', pause);
+    window.addEventListener('xalam:app-resume', resume);
+    return () => {
+      window.removeEventListener('xalam:app-pause', pause);
+      window.removeEventListener('xalam:app-resume', resume);
+    };
+  }, [replayItem]);
 
   useEffect(() => {
     setUsingFallbackStream(false);
@@ -571,6 +625,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         failed = true;
         setIsPlaying(false);
         setPlayerState('error');
+        // Some subscription streams only open in the TV's own player: try it once per channel
+        if (/^http:/i.test(activeUrl) && triedNativeRef.current !== activeUrl && getNativeCapabilities().exoPlayer) {
+          triedNativeRef.current = activeUrl;
+          handleOpenHardwareDecoder();
+          externalPlayerRef.current = false;
+        }
         setStatusMessage('Chaîne indisponible pour le moment (hors ligne ou bloquée dans votre pays).');
       }
     };
@@ -821,24 +881,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         return;
       }
 
-      if (document.fullscreenElement && !document.querySelector('[role="dialog"]')) {
+      if (e.key === ' ' && !tvMode) {
+        e.preventDefault();
         pokeOsd();
-        if (e.key === ' ') {
-          e.preventDefault();
-          togglePlay();
-        } else if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          seekBy(-15);
-        } else if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          seekBy(15);
-        } else if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          handleVolumeChange(Math.min(1, Number((volume + 0.1).toFixed(2))));
-        } else if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          handleVolumeChange(Math.max(0, Number((volume - 0.1).toFixed(2))));
-        }
+        togglePlay();
       }
     };
     window.addEventListener('keydown', onMediaKey);
@@ -1134,6 +1180,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const objectFitClass =
     aspectMode === 'cover' ? 'object-cover' : aspectMode === 'fill' ? 'object-fill' : 'object-contain';
 
+  const osdHidden = (isFullscreen || compactTv) && !osdVisible;
   const chNum = String(channel?.number || channelIndex + 1).padStart(2, '0');
 
   return (
@@ -1150,6 +1197,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         ref={containerRef}
         data-testid="video-player-stage"
         data-fullscreen={isFullscreen ? 'true' : 'false'}
+        data-osd={osdHidden ? 'false' : 'true'}
         onMouseMove={pokeOsd}
         onTouchStart={pokeOsd}
         onFocusCapture={pokeOsd}
@@ -1183,7 +1231,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         {/* Minimal Broadcast Monitor Top Overlay */}
         <div
           className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 px-4 py-3 bg-gradient-to-b from-black/80 via-black/30 to-transparent text-white transition-opacity duration-200 ${
-            isFullscreen && !osdVisible ? 'opacity-0' : 'opacity-100'
+            osdHidden || (compactTv && !isFullscreen) ? 'opacity-0' : 'opacity-100'
           }`}
         >
           <div className="min-w-0 flex items-center gap-2.5 pr-36 sm:pr-44">
@@ -1212,8 +1260,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         {/* Persistent Broadcast Xalam Logo Watermark Across All Channels */}
         <XalamWatermark
           config={watermarkConfig}
-          hasTopBar={!(isFullscreen && !osdVisible)}
-          hasBottomControls={!(isFullscreen && !osdVisible)}
+          hasTopBar={!osdHidden}
+          hasBottomControls={!osdHidden}
         />
 
         {/* On-Demand Technical Stream Info OSD (TiviMate / OTT Navigator style) */}
@@ -1243,7 +1291,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <div className="flex flex-col items-center gap-2">
                 <RefreshCw className="w-7 h-7 animate-spin text-[#D9381E]" />
                 <p className="text-xs font-mono-num tracking-wide text-white/80">
-                  SYNCHRONISATION DU FLUX...
+                  Chargement…
                 </p>
               </div>
             ) : playerState === 'error' ? (
@@ -1313,7 +1361,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 ? `Veille ${sleepMinutes}m`
                 : 'Veille';
 
-          const hideBar = isFullscreen && !osdVisible;
+          const hideBar = osdHidden;
+          const dense = compactTv && !isFullscreen;
 
           return (
             <div
@@ -1369,6 +1418,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               {moreMenuOpen && (
                 <div
                   data-testid="player-options-popover"
+                  role="dialog"
+                  aria-label="Options du lecteur"
+                  data-local-dialog="true"
                   className="mb-2 p-2.5 bg-[#0D0F13]/95 border border-white/15 backdrop-blur-md flex flex-wrap items-center gap-1.5"
                 >
                   {levels.length > 0 && (
@@ -1445,7 +1497,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     className="px-2.5 h-8 bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5"
                   >
                     <Cpu className="w-3.5 h-3.5" />
-                    <span>ExoPlayer HW</span>
+                    <span>Lecteur de la TV</span>
                   </button>
                   {onOpenCast && (
                     <button
@@ -1548,6 +1600,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     type="button"
                     data-tv-zone="player"
                     data-tv-index={nextPlayerIndex()}
+                    data-player-primary="true"
                     onClick={() =>
                       playerState === 'error' ? setRetryCount((n) => n + 1) : togglePlay()
                     }
@@ -1619,7 +1672,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         <Volume2 className="w-4 h-4" />
                       )}
                     </button>
-                    <input
+                    {!dense && <input
                       type="range"
                       tabIndex={-1}
                       aria-label="Volume audio"
@@ -1629,13 +1682,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       value={isMuted ? 0 : volume}
                       onChange={(e) => handleVolumeChange(Number(e.target.value))}
                       className="hidden sm:block w-16 md:w-20 h-1 accent-[#D9381E] cursor-pointer"
-                    />
+                    />}
                   </div>
                 </div>
 
                 {/* Right: Aspect Ratio, Favorite, Options, Fullscreen */}
                 <div className="flex items-center gap-1.5">
-                  <button
+                  {!dense && (<button
                     type="button"
                     data-tv-zone="player"
                     data-tv-index={nextPlayerIndex()}
@@ -1646,7 +1699,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     className="px-2.5 h-9 bg-white/10 hover:bg-white/20 text-white text-xs font-mono-num font-semibold whitespace-nowrap transition-colors"
                   >
                     {formatAspectLabel(aspectMode)}
-                  </button>
+                  </button>)}
 
                   {!replayItem && channel && (
                     <button
@@ -1656,7 +1709,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       onClick={() => onToggleFavorite(channel.id)}
                       aria-pressed={isFavorite}
                       aria-label={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-                      className={`w-9 h-9 inline-flex items-center justify-center shrink-0 transition-colors ${
+                      className={`w-9 h-9 ${dense ? 'hidden sm:inline-flex' : 'inline-flex'} items-center justify-center shrink-0 transition-colors ${
                         isFavorite
                           ? 'bg-amber-500/25 text-amber-300'
                           : 'bg-white/10 hover:bg-white/20 text-white'
@@ -1681,7 +1734,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     }`}
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Options</span>
+                    {!dense && <span className="hidden sm:inline">Options</span>}
                   </button>
 
                   <button
@@ -1699,7 +1752,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     ) : (
                       <Maximize className="w-4 h-4" />
                     )}
-                    <span>{isFullscreen ? 'Réduire' : 'Plein écran'}</span>
+                    {!dense && <span>{isFullscreen ? 'Réduire' : 'Plein écran'}</span>}
                   </button>
                 </div>
               </div>

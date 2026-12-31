@@ -300,9 +300,14 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.media3.common.C;
+import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
@@ -323,8 +328,11 @@ public class XalamNativePlayerActivity extends AppCompatActivity {
     public static final String EXTRA_HW_DECODE = "xalam_hw_decode";
     public static final String EXTRA_USER_AGENT = "xalam_user_agent";
 
+    private static final int MAX_RETRIES = 5;
+
     private ExoPlayer player;
     private PlayerView playerView;
+    private int retries = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -358,6 +366,8 @@ public class XalamNativePlayerActivity extends AppCompatActivity {
         playerView.setKeepScreenOn(true);
         playerView.setUseController(true);
         playerView.setControllerAutoShow(true);
+        playerView.setControllerShowTimeoutMs(4000);
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
         root.addView(playerView);
 
         // Transparent floating XALAM PRO badge
@@ -411,7 +421,42 @@ public class XalamNativePlayerActivity extends AppCompatActivity {
         player = new ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
+            .setAudioAttributes(
+                new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+                true
+            )
             .build();
+
+        // A live stream often drops for a second: reconnect a few times before giving up
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onPlaybackStateChanged(int state) {
+                if (state == Player.STATE_READY) retries = 0;
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                if (player == null || isFinishing()) return;
+                if (retries < MAX_RETRIES) {
+                    retries++;
+                    playerView.postDelayed(() -> {
+                        if (player == null) return;
+                        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                            player.seekToDefaultPosition();
+                        }
+                        player.prepare();
+                        player.play();
+                    }, 1000L * retries);
+                    return;
+                }
+                Toast.makeText(
+                    XalamNativePlayerActivity.this,
+                    "Cette chaîne ne répond pas. Essayez-en une autre.",
+                    Toast.LENGTH_LONG
+                ).show();
+                finish();
+            }
+        });
 
         if (audioLang != null && !audioLang.isEmpty() && !"auto".equals(audioLang)) {
             TrackSelectionParameters params = player.getTrackSelectionParameters()
@@ -436,15 +481,15 @@ public class XalamNativePlayerActivity extends AppCompatActivity {
             finish();
             return true;
         }
-        return super.dispatchKeyEvent(event);
+        // The remote always reaches the player controls, even right after opening
+        return (playerView != null && playerView.dispatchKeyEvent(event)) || super.dispatchKeyEvent(event);
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        if (player != null) {
-            player.pause();
-        }
+        // Home button: leave the subscription's only screen free
+        finish();
     }
 
     @Override
@@ -1179,6 +1224,9 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.zip.GZIPInputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -1187,6 +1235,8 @@ public class XalamNativeBridge {
     private final Activity activity;
     private final Context context;
     private final WebView webView;
+    private final ExecutorService httpPool = Executors.newFixedThreadPool(4);
+    private final ConcurrentHashMap<String, String> httpResults = new ConcurrentHashMap<>();
 
     public XalamNativeBridge(Activity activity, WebView webView) {
         this.activity = activity;
@@ -1311,14 +1361,14 @@ public class XalamNativeBridge {
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
                         byte[] buf = new byte[16384];
                         int total = 0;
-                        int maxBytes = 16 * 1024 * 1024;
+                        int maxBytes = 24 * 1024 * 1024;
                         int n;
                         while ((n = decodedStream.read(buf)) != -1) {
                             total += n;
-                            if (total > maxBytes) break;
+                            if (total > maxBytes) throw new java.io.IOException("Liste trop volumineuse");
                             baos.write(buf, 0, n);
                         }
-                        body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                        body = baos.toString("UTF-8");
                     }
                 } finally {
                     try { if (decodedStream != null) decodedStream.close(); } catch (Exception ignored) {}
@@ -1349,6 +1399,33 @@ public class XalamNativeBridge {
     @JavascriptInterface
     public String xtreamHttpPost(String targetUrl, String formBody, String userAgent) {
         return executeXtreamHttp("POST", targetUrl, formBody, userAgent);
+    }
+
+    /** Same request in the background; the page collects the answer with xtreamHttpTake. */
+    @JavascriptInterface
+    public boolean xtreamHttpStart(String id, String method, String targetUrl, String formBody, String userAgent) {
+        if (id == null || id.isEmpty()) return false;
+        try {
+            httpPool.execute(() -> {
+                String result;
+                try {
+                    result = executeXtreamHttp(method, targetUrl, formBody, userAgent);
+                } catch (Throwable t) {
+                    // Includes running out of memory on a 1 GB stick
+                    result = "{\\"status\\":0,\\"body\\":\\"\\",\\"error\\":\\"Liste trop volumineuse\\"}";
+                }
+                httpResults.put(id, result);
+            });
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String xtreamHttpTake(String id) {
+        String result = id != null ? httpResults.remove(id) : null;
+        return result != null ? result : "";
     }
 
     @JavascriptInterface
@@ -1501,8 +1578,9 @@ public class XalamNativeBridge {
     @JavascriptInterface
     public boolean deleteRecording(String filePath) {
         try {
-            File f = new File(filePath);
-            return f.exists() && f.isFile() && f.delete();
+            // Only our own recordings, whatever the page asks for
+            File f = new File(filePath).getCanonicalFile();
+            return f.isFile() && f.getName().startsWith("XalamDVR_") && f.getName().endsWith(".ts") && f.delete();
         } catch (Exception e) {
             return false;
         }
@@ -1769,6 +1847,19 @@ public class MainActivity extends BridgeActivity {
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().requestFocus();
         }
+        notifyPage("xalam:app-resume");
+    }
+
+    // Home button or native player: stop the sound and free the stream until we come back
+    @Override
+    public void onPause() {
+        notifyPage("xalam:app-pause");
+        super.onPause();
+    }
+
+    private void notifyPage(String eventName) {
+        if (this.bridge == null || this.bridge.getWebView() == null) return;
+        this.bridge.getWebView().evaluateJavascript("window.dispatchEvent(new Event('" + eventName + "'))", null);
     }
 
     @Override

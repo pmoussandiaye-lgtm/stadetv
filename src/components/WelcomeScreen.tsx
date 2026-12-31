@@ -1,45 +1,55 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight,
+  CalendarDays,
   Cast,
+  Check,
+  Film,
   KeyRound,
+  LayoutGrid,
   Loader2,
-  Monitor,
-  Moon,
-  Plus,
-  Radio,
   RefreshCw,
   Settings,
-  Sun,
+  Star,
   Trash2,
+  Tv,
+  Tv2,
   Users,
+  X,
+  type LucideIcon,
 } from 'lucide-react';
-import type { AutoLaunchMode, PlaylistSource, SportsChannel, ThemeMode } from '../types/iptv';
+import type { AutoLaunchMode, PlaylistSource, SportsChannel } from '../types/iptv';
 import { formatXtreamExpiration, parseXtreamUrlCredentials } from '../utils/iptvFeatures';
 import { connectXtreamAccount, type XtreamVodImportPayload } from '../utils/xtreamImport';
 import type { PromoShowcaseConfig } from '../utils/promoApps';
+import { useTvLocalDialog } from '../utils/tvLocalDialog';
 import { XalamBrandMark } from './XalamWatermark';
 import { PromoShowcaseSection } from './PromoShowcaseSection';
+import { TvClock } from './TvClock';
+
+export type HomeTarget = 'live' | 'movies' | 'series' | 'epg' | 'multiview' | 'favorites';
 
 interface WelcomeScreenProps {
   builtinChannelCount: number;
-  builtinVodCount: number;
+  builtinMovieCount: number;
+  builtinSeriesCount: number;
   xtreamSources: PlaylistSource[];
   xtreamChannelCounts: Record<string, number>;
+  /** Subscription in use, or null for the free channels */
+  activeSourceId: string | null;
+  lastChannel: SportsChannel | null;
   refreshableSourceIds: Set<string>;
   refreshingSourceId: string | null;
   autoLaunchMode: AutoLaunchMode;
-  themeMode: ThemeMode;
   promoShowcase: PromoShowcaseConfig;
+  castActive?: boolean;
+  castRoomCode?: string;
   onOpenPromoSettings: () => void;
   onOpenSettings: () => void;
   onOpenCast: () => void;
   onOpenWatch: () => void;
-  castActive?: boolean;
-  castRoomCode?: string;
-  onCycleTheme: () => void;
-  onEnterAppCatalog: (rememberChoice: boolean) => void;
-  onEnterSavedXtreamOnly: (sourceId: string, rememberChoice: boolean) => void;
+  onOpenTarget: (target: HomeTarget, sourceId: string | null) => void;
+  onSelectSource: (sourceId: string | null) => void;
+  onToggleAutoLaunch: (enabled: boolean) => void;
   onRefreshXtreamSource: (sourceId: string) => Promise<void>;
   onForgetLocalXtreamCreds: (sourceId: string) => void;
   onConnectXtreamOnly: (
@@ -51,462 +61,273 @@ interface WelcomeScreenProps {
   ) => void;
 }
 
-export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
-  builtinChannelCount,
-  builtinVodCount,
-  xtreamSources,
-  xtreamChannelCounts,
-  refreshableSourceIds,
-  refreshingSourceId,
-  autoLaunchMode,
-  themeMode,
-  promoShowcase,
-  onOpenPromoSettings,
-  onOpenSettings,
-  onOpenCast,
-  onOpenWatch,
-  castActive = false,
-  castRoomCode = '',
-  onCycleTheme,
-  onEnterAppCatalog,
-  onEnterSavedXtreamOnly,
-  onRefreshXtreamSource,
-  onForgetLocalXtreamCreds,
-  onConnectXtreamOnly,
-}) => {
-  const hasSavedXtream = xtreamSources.length > 0;
-  const [showNewXtreamForm, setShowNewXtreamForm] = useState(!hasSavedXtream);
-  const [rememberChoice, setRememberChoice] = useState(autoLaunchMode !== 'ask');
-  const [rememberLocalCreds, setRememberLocalCreds] = useState(true);
+const plural = (n: number, word: string) => `${n.toLocaleString('fr-CA')} ${word}${n > 1 ? 's' : ''}`;
+const input =
+  'w-full h-11 px-3 text-sm border border-[#2A2D34] bg-[#0B0C0E] text-[#F3F2EE] placeholder:text-[#7E828C] focus:outline-none focus:border-[#D9381E]';
 
-  const [xtreamName, setXtreamName] = useState('');
-  const [xtreamServer, setXtreamServer] = useState('');
-  const [xtreamUser, setXtreamUser] = useState('');
-  const [xtreamPass, setXtreamPass] = useState('');
+export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
+  const { xtreamSources, activeSourceId, autoLaunchMode, promoShowcase } = props;
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [rememberCreds, setRememberCreds] = useState(true);
+  const [form, setForm] = useState({ server: '', user: '', pass: '', name: '' });
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const primaryTvButtonRef = useRef<HTMLButtonElement | null>(null);
+  const liveTileRef = useRef<HTMLButtonElement | null>(null);
 
+  useTvLocalDialog(accountsOpen, () => setAccountsOpen(false));
   useEffect(() => {
-    window.requestAnimationFrame(() => {
-      primaryTvButtonRef.current?.focus();
-    });
+    window.requestAnimationFrame(() => liveTileRef.current?.focus());
   }, []);
 
-  const handleSubmitXtream = async (e: React.FormEvent) => {
+  const active = xtreamSources.find((s) => s.id === activeSourceId) || null;
+  const channelCount = active ? props.xtreamChannelCounts[active.id] ?? active.channelCount : props.builtinChannelCount;
+  const movieCount = active ? active.xtreamVodCount || 0 : props.builtinMovieCount;
+  const seriesCount = active ? active.xtreamSeriesCount || 0 : props.builtinSeriesCount;
+  const expiration = active ? formatXtreamExpiration(active.xtreamExpDate) : null;
+  const open = (target: HomeTarget) => () => props.onOpenTarget(target, active ? active.id : null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-
     setBusy(true);
     try {
       const result = await connectXtreamAccount({
-        name: xtreamName,
-        serverUrl: xtreamServer,
-        username: xtreamUser,
-        password: xtreamPass,
+        name: form.name,
+        serverUrl: form.server,
+        username: form.user,
+        password: form.pass,
       });
-      setXtreamPass('');
-      onConnectXtreamOnly(
-        result.source,
-        result.channels,
-        result.vodPayload,
-        rememberLocalCreds,
-        rememberChoice
-      );
+      setForm({ server: '', user: '', pass: '', name: '' });
+      props.onConnectXtreamOnly(result.source, result.channels, result.vodPayload, rememberCreds, autoLaunchMode !== 'ask');
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Impossible de joindre le serveur Xtream Codes.'
-      );
+      setErrorMsg(err instanceof Error ? err.message : 'Impossible de joindre le serveur Xtream.');
     } finally {
       setBusy(false);
     }
   };
 
-  const hasConfiguredPromo = Boolean(
-    promoShowcase.enabled &&
-      promoShowcase.apps.some((app) => app.enabled && app.url.trim().length > 0)
-  );
+  const handleServerChange = (raw: string) => {
+    const parsed = parseXtreamUrlCredentials(raw);
+    setForm((f) => (parsed ? { ...f, server: parsed.serverUrl, user: parsed.username, pass: parsed.password } : { ...f, server: raw }));
+  };
+
+  const mainTiles: Array<{ id: HomeTarget; label: string; detail: string; Icon: LucideIcon }> = [
+    { id: 'live', label: 'TV en direct', detail: plural(channelCount, 'chaîne'), Icon: Tv },
+    { id: 'movies', label: 'Films', detail: plural(movieCount, 'film'), Icon: Film },
+    { id: 'series', label: 'Séries', detail: plural(seriesCount, 'série'), Icon: Tv2 },
+  ];
+  const smallTiles: Array<{ id: string; label: string; Icon: LucideIcon; onClick: () => void; on?: boolean }> = [
+    { id: 'epg', label: 'Guide TV', Icon: CalendarDays, onClick: open('epg') },
+    { id: 'favorites', label: 'Favoris', Icon: Star, onClick: open('favorites') },
+    { id: 'multiview', label: 'Multi-écran', Icon: LayoutGrid, onClick: open('multiview') },
+    {
+      id: 'cast',
+      label: props.castActive && props.castRoomCode ? `Cast ${props.castRoomCode}` : 'Cast TV',
+      Icon: Cast,
+      onClick: props.onOpenCast,
+      on: props.castActive,
+    },
+    { id: 'watch', label: 'Ensemble', Icon: Users, onClick: props.onOpenWatch },
+    { id: 'settings', label: 'Paramètres', Icon: Settings, onClick: props.onOpenSettings },
+  ];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F5F4F0] dark:bg-[#090B0E] text-[#121316] dark:text-[#F3F2EE]">
-      <header className="h-14 border-b border-[#E4E2DB] dark:border-[#1B1E24] bg-white/90 dark:bg-[#090B0E]/90">
-        <div className="h-full max-w-4xl mx-auto px-5 flex items-center justify-between gap-4">
-          <span className="font-display text-xl font-bold uppercase tracking-wider text-[#121316] dark:text-[#F3F2EE] whitespace-nowrap shrink-0 inline-flex items-center gap-2">
-            <XalamBrandMark className="w-5 h-5 shrink-0" />
-            <span className="inline-flex items-baseline gap-1">
-              <span>Xalam</span>
-              <span className="text-[#FF5A36]">Pro</span>
-            </span>
+    <div className="min-h-screen flex flex-col bg-[#0A0C0F] text-[#F3F2EE]">
+      <div className="min-h-screen w-full max-w-[1600px] mx-auto px-4 sm:px-[5vw] py-5 sm:py-[4.5vh] flex flex-col gap-3 sm:gap-4">
+        <header className="flex items-center justify-between gap-4">
+          <span className="font-display text-2xl font-bold uppercase tracking-wider inline-flex items-center gap-2.5 whitespace-nowrap">
+            <XalamBrandMark className="w-7 h-7 shrink-0" />
+            <span>Xalam</span>
+            <span className="text-[#FF5A36] -ml-1">Pro</span>
           </span>
+          <h1 className="hidden sm:block text-base text-[#9BA0AB]">Na ga def !</h1>
+          <TvClock withDate />
+        </header>
 
-          <div className="flex items-center gap-1 shrink-0">
+        <div className="flex-1 min-h-[260px] sm:min-h-[200px] sm:max-h-[460px] grid grid-cols-2 sm:grid-cols-[1.5fr_1fr_1fr] gap-3 sm:gap-4">
+          {mainTiles.map(({ id, label, detail, Icon }) => {
+            const isLive = id === 'live';
+            return (
+              <button
+                key={id}
+                ref={isLive ? liveTileRef : undefined}
+                type="button"
+                data-tv-card="true"
+                data-testid={`home-tile-${id}`}
+                onClick={open(id)}
+                className={`p-4 sm:p-5 text-left flex flex-col justify-between ${
+                  isLive ? 'col-span-2 sm:col-span-1 bg-[#D9381E] text-white' : 'bg-[#171B22] hover:bg-[#1E232C]'
+                }`}
+              >
+                <Icon aria-hidden="true" strokeWidth={1.5} className={isLive ? 'w-14 h-14' : 'w-12 h-12 text-[#FF5A36]'} />
+                <span className="min-w-0">
+                  <span className="block font-display text-2xl sm:text-3xl font-semibold leading-tight">{label}</span>
+                  <span className={`block text-sm mt-1 truncate ${isLive ? 'text-white/90' : 'text-[#9BA0AB]'}`}>
+                    {isLive && props.lastChannel ? `Reprendre : ${props.lastChannel.name}` : detail}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 sm:gap-4">
+          {smallTiles.map(({ id, label, Icon, onClick, on }) => (
             <button
+              key={id}
               type="button"
-              data-testid="welcome-open-cast-btn"
-              onClick={onOpenCast}
-              aria-label="Cast TV"
-              className={`px-3 h-9 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                castActive
-                  ? 'bg-[#D9381E]/15 text-[#D9381E] dark:text-[#FF5A36]'
-                  : 'text-[#4B4E56] dark:text-[#B5B9C2] hover:bg-black/5 dark:hover:bg-white/10'
+              data-tv-card="true"
+              data-testid={id === 'cast' ? 'welcome-open-cast-btn' : id === 'watch' ? 'welcome-open-watch-btn' : `home-tile-${id}`}
+              onClick={onClick}
+              className={`h-[78px] px-2 flex flex-col items-center justify-center gap-2 text-sm font-medium ${
+                on ? 'bg-[#D9381E]/20 text-[#FF5A36]' : 'bg-[#12151B] hover:bg-[#1A1E26] text-[#D8DBE2]'
               }`}
             >
-              <Cast className="w-4 h-4" />
-              <span className="hidden sm:inline">{castActive && castRoomCode ? `Cast ${castRoomCode}` : 'Cast TV'}</span>
+              <Icon aria-hidden="true" className="w-6 h-6" />
+              <span className="truncate max-w-full">{label}</span>
             </button>
-            <button
-              type="button"
-              data-testid="welcome-open-watch-btn"
-              onClick={onOpenWatch}
-              aria-label="Regarder ensemble à distance"
-              title="Regarder ensemble à distance"
-              className="px-3 h-9 text-xs font-medium text-[#4B4E56] dark:text-[#B5B9C2] hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Users className="w-4 h-4" />
-              <span className="hidden sm:inline">Ensemble</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              aria-label="Paramètres"
-              className="px-3 h-9 text-xs font-medium text-[#4B4E56] dark:text-[#B5B9C2] hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Settings className="w-4 h-4" />
-              <span className="hidden sm:inline">Paramètres</span>
-            </button>
-            <button
-              type="button"
-              onClick={onCycleTheme}
-              aria-label="Changer le thème"
-              title="Basculer le thème (Auto / Sombre / Clair)"
-              className="w-9 h-9 text-[#4B4E56] dark:text-[#B5B9C2] hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center justify-center transition-colors"
-            >
-              {themeMode === 'dark' ? (
-                <Moon className="w-4 h-4 text-[#D9381E]" />
-              ) : themeMode === 'light' ? (
-                <Sun className="w-4 h-4 text-amber-600" />
-              ) : (
-                <Monitor className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              )}
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="flex-1 w-full max-w-4xl mx-auto px-5 py-6 sm:py-8 flex flex-col justify-center">
-        <div className="mb-6">
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#121316] dark:text-[#F3F2EE] leading-none">
-            Na ga def !
-          </h1>
-          <p className="mt-1.5 text-sm text-[#5C5F66] dark:text-[#9699A0]">
-            Choisissez votre mode de visionnage.
-          </p>
+          ))}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
-          {/* Option 1: App built-in catalog */}
-          <section
-            aria-labelledby="welcome-app-title"
-            className="flex flex-col justify-between bg-white dark:bg-[#111419] border border-[#E2E0D8] dark:border-[#1E222A] p-6"
+        <footer className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            data-testid="home-source-btn"
+            onClick={() => {
+              setErrorMsg('');
+              setAccountsOpen(true);
+            }}
+            className="h-11 px-4 bg-[#12151B] hover:bg-[#1A1E26] text-sm inline-flex items-center gap-2.5 max-w-full"
           >
-            <div>
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#D9381E]">
-                <Radio className="w-4 h-4" aria-hidden="true" />
-                <span>Accès direct gratuit</span>
-              </div>
+            <KeyRound className="w-4 h-4 text-[#FF5A36] shrink-0" />
+            <span className="truncate">
+              {active ? `Abonnement : ${active.name}` : xtreamSources.length > 0 ? 'Chaînes gratuites' : 'Ajouter mon abonnement Xtream'}
+            </span>
+            {xtreamSources.length > 0 && <span className="text-[#9BA0AB] shrink-0">Changer</span>}
+          </button>
+          <span className={`text-sm ${expiration && (expiration.state === 'expired' || expiration.state === 'expiring') ? 'text-amber-400' : 'text-[#9BA0AB]'}`}>
+            {expiration ? expiration.label : `${plural(channelCount, 'chaîne')} gratuite${channelCount > 1 ? 's' : ''}`}
+          </span>
+        </footer>
+      </div>
 
-              <h2
-                id="welcome-app-title"
-                className="mt-3 font-display text-2xl font-semibold tracking-tight text-[#121316] dark:text-[#F3F2EE]"
-              >
-                Chaînes de l’application
-              </h2>
-              <p className="mt-2 text-sm text-[#5C5F66] dark:text-[#9EA2AC] leading-relaxed">
-                Regardez directement les chaînes TV classées par pays (Sénégal, Afrique, France, Sport, Info) ainsi que les films et séries gratuits.
-              </p>
-              <p className="mt-4 text-xs font-mono-num text-[#747882] dark:text-[#8A8F9A]">
-                {builtinChannelCount} chaînes en direct · {builtinVodCount} titres VOD
-              </p>
-            </div>
+      {promoShowcase.enabled && promoShowcase.apps.some((app) => app.enabled && app.url.trim()) && (
+        <div className="w-full max-w-[1600px] mx-auto px-4 sm:px-[5vw] pb-8">
+          <PromoShowcaseSection config={promoShowcase} onOpenPromoEditor={props.onOpenPromoSettings} />
+        </div>
+      )}
 
-            <div className="mt-6">
+      {accountsOpen && (
+        <div
+          role="dialog"
+          aria-label="Mes abonnements"
+          data-local-dialog="true"
+          className="fixed inset-0 z-50 overflow-y-auto bg-[#0A0C0F] px-4 sm:px-[5vw] py-5 sm:py-[4.5vh]"
+        >
+          <div className="max-w-5xl mx-auto space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="font-display text-2xl font-semibold">Que voulez-vous regarder ?</h2>
               <button
-                ref={!hasSavedXtream ? primaryTvButtonRef : undefined}
                 type="button"
-                onClick={() => onEnterAppCatalog(rememberChoice)}
-                className="w-full h-11 px-4 bg-[#D9381E] hover:bg-[#B82D16] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                aria-label="Fermer"
+                onClick={() => setAccountsOpen(false)}
+                className="w-11 h-11 inline-flex items-center justify-center bg-[#171B22]"
               >
-                <span>Regarder la TV</span>
-                <ArrowRight className="w-4 h-4 shrink-0" />
+                <X className="w-5 h-5" />
               </button>
             </div>
-          </section>
 
-          {/* Option 2: Xtream Codes Only */}
-          <section
-            aria-labelledby="welcome-xtream-title"
-            className="flex flex-col justify-between bg-white dark:bg-[#111419] border border-[#E2E0D8] dark:border-[#1E222A] p-6"
-          >
-            <div>
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#5C5F66] dark:text-[#9699A0]">
-                <KeyRound className="w-4 h-4" aria-hidden="true" />
-                <span>Abonnement personnel</span>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
+              <div className="space-y-2">
+                {[null, ...xtreamSources].map((src) => {
+                  const selected = (src ? src.id : null) === (active ? active.id : null);
+                  const exp = src ? formatXtreamExpiration(src.xtreamExpDate) : null;
+                  const refreshing = Boolean(src && props.refreshingSourceId === src.id);
+                  return (
+                    <div key={src ? src.id : 'free'} className="flex gap-2">
+                      <button
+                        type="button"
+                        data-tv-autofocus={selected ? 'true' : undefined}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          props.onSelectSource(src ? src.id : null);
+                          setAccountsOpen(false);
+                        }}
+                        className={`flex-1 min-w-0 min-h-[60px] px-4 py-2 text-left flex items-center justify-between gap-3 ${
+                          selected ? 'bg-[#D9381E] text-white' : 'bg-[#171B22] hover:bg-[#1E232C]'
+                        }`}
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-base font-semibold truncate">{src ? src.name : 'Chaînes gratuites'}</span>
+                          <span className={`block text-xs truncate ${selected ? 'text-white/90' : 'text-[#9BA0AB]'}`}>
+                            {src
+                              ? `${plural(props.xtreamChannelCounts[src.id] ?? src.channelCount, 'chaîne')} · ${exp?.label}`
+                              : plural(props.builtinChannelCount, 'chaîne')}
+                          </span>
+                        </span>
+                        {selected && <Check className="w-5 h-5 shrink-0" />}
+                      </button>
+                      {src && props.refreshableSourceIds.has(src.id) && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={refreshing}
+                            aria-label={`Actualiser ${src.name}`}
+                            onClick={() => void props.onRefreshXtreamSource(src.id)}
+                            className="w-12 inline-flex items-center justify-center bg-[#171B22] shrink-0"
+                          >
+                            <RefreshCw className={`w-5 h-5 ${refreshing ? 'animate-spin' : ''}`} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Oublier le mot de passe de ${src.name}`}
+                            onClick={() => props.onForgetLocalXtreamCreds(src.id)}
+                            className="w-12 inline-flex items-center justify-center bg-[#171B22] shrink-0"
+                          >
+                            <Trash2 className="w-5 h-5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+                <label className="flex items-center gap-2.5 pt-2 text-sm text-[#B5B9C2]">
+                  <input
+                    type="checkbox"
+                    checked={autoLaunchMode !== 'ask'}
+                    onChange={(e) => props.onToggleAutoLaunch(e.target.checked)}
+                    className="w-5 h-5 accent-[#D9381E]"
+                  />
+                  Ouvrir la TV directement au démarrage
+                </label>
               </div>
 
-              <h2
-                id="welcome-xtream-title"
-                className="mt-3 font-display text-2xl font-semibold tracking-tight text-[#121316] dark:text-[#F3F2EE]"
-              >
-                Mon code Xtream
-              </h2>
-              <p className="mt-1.5 text-sm text-[#5C5F66] dark:text-[#9EA2AC] leading-relaxed">
-                Afficher uniquement vos chaînes, films et séries.
-              </p>
-
-              {hasSavedXtream && (
-                <div className="mt-3 space-y-2">
-                  <p className="text-xs font-medium text-[#5C5F66] dark:text-[#9699A0]">
-                    Comptes Xtream enregistrés sur cet appareil
+              <form onSubmit={handleSubmit} noValidate className="bg-[#12151B] p-4 space-y-2.5">
+                <h3 className="text-base font-semibold">Ajouter un abonnement Xtream</h3>
+                {errorMsg && (
+                  <p role="alert" className="p-3 text-sm border border-red-900 bg-red-950/50 text-red-200">
+                    {errorMsg}
                   </p>
-                  <div className="divide-y divide-[#ECEAE3] dark:divide-[#1E2128] border border-[#DDDCD5] dark:border-[#2A2D34]">
-                    {xtreamSources.map((src, srcIdx) => {
-                      const count = xtreamChannelCounts[src.id] ?? src.channelCount;
-                      const exp = formatXtreamExpiration(src.xtreamExpDate);
-                      const canRefresh = refreshableSourceIds.has(src.id);
-                      const isRefreshing = refreshingSourceId === src.id;
-
-                      return (
-                        <div
-                          key={src.id}
-                          className="bg-[#FAF9F6] dark:bg-[#0D0F12]"
-                        >
-                          <button
-                            ref={srcIdx === 0 ? primaryTvButtonRef : undefined}
-                            type="button"
-                            onClick={() => onEnterSavedXtreamOnly(src.id, rememberChoice)}
-                            className="w-full px-4 py-3.5 min-h-[48px] hover:bg-[#ECEAE3] dark:hover:bg-[#181B21] text-left flex items-center justify-between gap-3 transition-colors"
-                          >
-                            <div className="min-w-0">
-                              <span className="block text-sm font-semibold text-[#121316] dark:text-[#F3F2EE] truncate">
-                                Ouvrir uniquement « {src.name} »
-                              </span>
-                              <span className="block text-xs font-mono-num text-[#5C5F66] dark:text-[#9699A0] mt-0.5 truncate">
-                                {count} chaîne{count > 1 ? 's' : ''}
-                                {src.xtreamVodCount
-                                  ? ` · ${src.xtreamVodCount} film${src.xtreamVodCount > 1 ? 's' : ''}`
-                                  : ''}
-                                {src.xtreamSeriesCount
-                                  ? ` · ${src.xtreamSeriesCount} série${src.xtreamSeriesCount > 1 ? 's' : ''}`
-                                  : ''}
-                              </span>
-                              <span
-                                className={`block text-[11px] font-mono-num mt-0.5 ${
-                                  exp.state === 'expired'
-                                    ? 'text-[#D9381E] font-semibold'
-                                    : exp.state === 'expiring'
-                                      ? 'text-amber-700 dark:text-amber-400 font-medium'
-                                      : 'text-emerald-700 dark:text-emerald-400'
-                                }`}
-                              >
-                                {exp.label}
-                              </span>
-                            </div>
-                            <ArrowRight className="w-4 h-4 text-[#D9381E] shrink-0" />
-                          </button>
-
-                          {canRefresh && (
-                            <div className="px-4 py-2 border-t border-[#ECEAE3] dark:border-[#1B1E24] flex items-center justify-between gap-2 text-[11px]">
-                              <button
-                                type="button"
-                                disabled={isRefreshing}
-                                onClick={() => void onRefreshXtreamSource(src.id)}
-                                className="inline-flex items-center gap-1.5 font-semibold text-[#121316] dark:text-[#F3F2EE] hover:text-[#D9381E] disabled:opacity-60 transition-colors"
-                              >
-                                <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
-                                <span>{isRefreshing ? 'Actualisation…' : 'Actualiser les chaînes & VOD'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onForgetLocalXtreamCreds(src.id)}
-                                className="inline-flex items-center gap-1 text-[#7E828C] hover:text-[#D9381E] transition-colors"
-                                title="Effacer le mot de passe mémorisé sur cet appareil"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>Oublier accès</span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowNewXtreamForm((v) => !v);
-                      setErrorMsg('');
-                    }}
-                    className="text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] hover:text-[#D9381E] inline-flex items-center gap-1.5 pt-1 transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>
-                      {showNewXtreamForm
-                        ? 'Masquer le formulaire'
-                        : 'Connecter un autre code Xtream'}
-                    </span>
-                  </button>
+                )}
+                <input id="welcome-xt-server" aria-label="Serveur ou lien M3U complet" className={input} value={form.server} onChange={(e) => handleServerChange(e.target.value)} placeholder="Serveur : http://exemple.com:8080" />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <input id="welcome-xt-user" aria-label="Identifiant" className={input} value={form.user} onChange={(e) => setForm((f) => ({ ...f, user: e.target.value }))} placeholder="Identifiant" />
+                  <input id="welcome-xt-pass" aria-label="Mot de passe" type="password" className={input} value={form.pass} onChange={(e) => setForm((f) => ({ ...f, pass: e.target.value }))} placeholder="Mot de passe" />
                 </div>
-              )}
-
-              {showNewXtreamForm && (
-                <form onSubmit={handleSubmitXtream} className="mt-3 space-y-2.5" noValidate>
-                  {errorMsg && (
-                    <div
-                      role="alert"
-                      className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-800 dark:text-red-300 font-medium"
-                    >
-                      {errorMsg}
-                    </div>
-                  )}
-
-                  <div className="space-y-2">
-                    <div>
-                      <label
-                        htmlFor="welcome-xt-server"
-                        className="block text-[11px] font-medium text-[#5C5F66] dark:text-[#B0B3BA] mb-0.5"
-                      >
-                        Serveur (ou lien M3U Xtream complet)
-                      </label>
-                      <input
-                        id="welcome-xt-server"
-                        type="text"
-                        value={xtreamServer}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          const parsed = parseXtreamUrlCredentials(raw);
-                          if (parsed) {
-                            setXtreamServer(parsed.serverUrl);
-                            setXtreamUser(parsed.username);
-                            setXtreamPass(parsed.password);
-                            setErrorMsg('');
-                          } else {
-                            setXtreamServer(raw);
-                          }
-                        }}
-                        placeholder="http://serveur.exemple:8080"
-                        className="w-full h-9 px-2.5 text-xs border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#0B0C0E] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
-                      />
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <div>
-                        <label
-                          htmlFor="welcome-xt-user"
-                          className="block text-[11px] font-medium text-[#5C5F66] dark:text-[#B0B3BA] mb-0.5"
-                        >
-                          Identifiant
-                        </label>
-                        <input
-                          id="welcome-xt-user"
-                          type="text"
-                          value={xtreamUser}
-                          onChange={(e) => setXtreamUser(e.target.value)}
-                          placeholder="Utilisateur"
-                          className="w-full h-9 px-2.5 text-xs border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#0B0C0E] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="welcome-xt-pass"
-                          className="block text-[11px] font-medium text-[#5C5F66] dark:text-[#B0B3BA] mb-0.5"
-                        >
-                          Mot de passe
-                        </label>
-                        <input
-                          id="welcome-xt-pass"
-                          type="password"
-                          value={xtreamPass}
-                          onChange={(e) => setXtreamPass(e.target.value)}
-                          placeholder="••••••••"
-                          className="w-full h-9 px-2.5 text-xs border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#0B0C0E] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="welcome-xt-name"
-                          className="block text-[11px] font-medium text-[#5C5F66] dark:text-[#B0B3BA] mb-0.5"
-                        >
-                          Profil (opt.)
-                        </label>
-                        <input
-                          id="welcome-xt-name"
-                          type="text"
-                          value={xtreamName}
-                          onChange={(e) => setXtreamName(e.target.value)}
-                          placeholder="Mon TV"
-                          className="w-full h-9 px-2.5 text-xs border border-[#DDDCD5] dark:border-[#2A2D34] bg-[#F8F7F4] dark:bg-[#0B0C0E] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <label className="flex items-center gap-2 text-[11px] text-[#5C5F66] dark:text-[#9EA2AC] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={rememberLocalCreds}
-                      onChange={(e) => setRememberLocalCreds(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[#D9381E] shrink-0"
-                    />
-                    <span>
-                      Mémoriser en local pour actualiser en 1 clic
-                    </span>
-                  </label>
-
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="w-full h-10 px-4 bg-[#121316] dark:bg-[#F3F2EE] hover:opacity-90 text-white dark:text-[#08090B] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-opacity disabled:opacity-60 whitespace-nowrap"
-                  >
-                    {busy ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                        <span>Connexion au serveur Xtream…</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Se connecter avec mon Xtream</span>
-                        <ArrowRight className="w-4 h-4 shrink-0" />
-                      </>
-                    )}
-                  </button>
-                </form>
-              )}
+                <input id="welcome-xt-name" aria-label="Nom du profil (facultatif)" className={input} value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="Nom du profil (facultatif)" />
+                <label className="flex items-center gap-2.5 text-sm text-[#B5B9C2]">
+                  <input type="checkbox" checked={rememberCreds} onChange={(e) => setRememberCreds(e.target.checked)} className="w-5 h-5 accent-[#D9381E]" />
+                  Mémoriser sur cet appareil
+                </label>
+                <button type="submit" disabled={busy} className="w-full h-12 bg-[#F3F2EE] text-[#08090B] text-base font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60">
+                  {busy && <Loader2 className="w-5 h-5 animate-spin" />}
+                  {busy ? 'Connexion…' : 'Se connecter'}
+                </button>
+              </form>
             </div>
-          </section>
+          </div>
         </div>
-
-        {/* Only show custom partner apps showcase when the user configured real links */}
-        {hasConfiguredPromo && (
-          <PromoShowcaseSection
-            config={promoShowcase}
-            onOpenPromoEditor={onOpenPromoSettings}
-          />
-        )}
-
-        <div className="mt-6 flex items-center justify-between gap-3 pt-4 border-t border-[#E4E2DB] dark:border-[#1B1E24]">
-          <label className="inline-flex items-center gap-2 text-xs text-[#5C5F66] dark:text-[#9EA2AC] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={rememberChoice}
-              onChange={(e) => setRememberChoice(e.target.checked)}
-              className="w-3.5 h-3.5 accent-[#D9381E]"
-            />
-            <span>Ouvrir directement mon choix au prochain lancement</span>
-          </label>
-        </div>
-      </main>
+      )}
     </div>
   );
 };
