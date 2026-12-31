@@ -141,6 +141,26 @@ import {
   type TvInputKind,
 } from './utils/tvInputHelper';
 import type { AppUpdateCheckResult } from './utils/appUpdater';
+import { HomeRows } from './components/HomeRows';
+import { ProfilePicker, profileColor } from './components/ProfilePicker';
+import {
+  DEFAULT_PROFILES,
+  EMPTY_FOLDERS,
+  MAIN_PROFILE_ID,
+  isFinished,
+  isKidsChannel,
+  isKidsVodCategory,
+  movieToReplay,
+  pickGuideCandidates,
+  profileKey,
+  saveWatched,
+  startWatching,
+  topChannels,
+  type ChannelMinutes,
+  type PlayMeta,
+  type ViewerProfile,
+  type WatchedItem,
+} from './utils/viewing';
 
 const STORAGE_KEYS = {
   CUSTOM_CHANNELS: 'stadetv_custom_channels_v2',
@@ -161,6 +181,10 @@ const STORAGE_KEYS = {
   BROWSE_MODE: 'stadetv_browse_mode_v1',
   GITHUB_IPTV_ORG: 'stadetv_github_iptv_org_v3',
   UPDATE_DISMISSED: 'xalam_update_dismissed_v1',
+  PROFILES: 'xalam_profiles_v1',
+  ACTIVE_PROFILE: 'xalam_active_profile_v1',
+  WATCHED: 'xalam_watched_v1',
+  CHANNEL_MINUTES: 'xalam_channel_minutes_v1',
 };
 
 type XtreamCredsMap = Record<string, { serverUrl: string; username: string; password: string }>;
@@ -282,6 +306,23 @@ interface LiveToast {
 }
 
 export default function App() {
+  const [profiles, setProfiles] = useState<ViewerProfile[]>(() => readStorage(STORAGE_KEYS.PROFILES, DEFAULT_PROFILES));
+  const [profileId, setProfileId] = useState<string>(() => {
+    const saved = readStorage<string>(STORAGE_KEYS.ACTIVE_PROFILE, MAIN_PROFILE_ID);
+    return profiles.some((p) => p.id === saved) ? saved : MAIN_PROFILE_ID;
+  });
+  const profile = profiles.find((p) => p.id === profileId) || profiles[0];
+  const profileIdRef = useRef(profileId);
+  profileIdRef.current = profileId;
+  const [profilesOpen, setProfilesOpen] = useState(
+    () => profiles.length > 1 && !/[?&](autostart|cast|shareUrl|watch)=/.test(window.location.search)
+  );
+  const [watched, setWatched] = useState<WatchedItem[]>(() => readStorage(profileKey(STORAGE_KEYS.WATCHED, profileId), []));
+  const [channelMinutes, setChannelMinutes] = useState<ChannelMinutes>(() =>
+    readStorage(profileKey(STORAGE_KEYS.CHANNEL_MINUTES, profileId), {})
+  );
+  const [vodMeta, setVodMeta] = useState<PlayMeta | null>(null);
+
   const [autoLaunchMode, setAutoLaunchMode] = useState<AutoLaunchMode>(() =>
     readStorage<AutoLaunchMode>(STORAGE_KEYS.AUTO_LAUNCH, 'ask')
   );
@@ -307,6 +348,7 @@ export default function App() {
   );
   const [section, setSection] = useState<AppSection>('live');
   const returnToVodRef = useRef(false);
+  const returnToHomeRef = useRef(false);
   const [vodTab, setVodTab] = useState<'movies' | 'series'>('movies');
   const [sourcesModalOpen, setSourcesModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -347,23 +389,20 @@ export default function App() {
     Record<string, { status: SportsChannel['status']; latencyMs?: number }>
   >({});
   const [favoriteFolders, setFavoriteFolders] = useState<FavoriteFolder[]>(() =>
-    readStorage(STORAGE_KEYS.FAVORITE_FOLDERS, DEFAULT_FOLDERS)
+    readStorage(profileKey(STORAGE_KEYS.FAVORITE_FOLDERS, profileId), profileId === MAIN_PROFILE_ID ? DEFAULT_FOLDERS : EMPTY_FOLDERS)
   );
   const [alerts, setAlerts] = useState<MatchAlert[]>(() =>
     readStorage(STORAGE_KEYS.ALERTS, [])
   );
   const [replayResume, setReplayResume] = useState<Record<string, number>>(() =>
-    readStorage(STORAGE_KEYS.REPLAY_RESUME, {})
+    readStorage(profileKey(STORAGE_KEYS.REPLAY_RESUME, profileId), {})
   );
   const [themeMode, setThemeMode] = useState<ThemeMode>(() =>
     readStorage<ThemeMode>(STORAGE_KEYS.THEME_MODE, 'dark')
   );
   const tvMode = true;
   const [recentChannelIds, setRecentChannelIds] = useState<string[]>(() =>
-    readStorage<string[]>(STORAGE_KEYS.RECENT_CHANNELS, [
-      DEFAULT_CHANNEL_ID,
-      'a2i-tv-sn',
-    ])
+    readStorage<string[]>(profileKey(STORAGE_KEYS.RECENT_CHANNELS, profileId), profileId === MAIN_PROFILE_ID ? [DEFAULT_CHANNEL_ID, 'a2i-tv-sn'] : [])
   );
   const [parental, setParental] = useState<ParentalConfig>(() =>
     readStorage<ParentalConfig>(STORAGE_KEYS.PARENTAL, DEFAULT_PARENTAL)
@@ -469,26 +508,36 @@ export default function App() {
 
   const allChannels = useMemo<SportsChannel[]>(() => {
     const visible = filterHiddenChannels(unfilteredCatalogChannels, proSettings);
+    if (profile.kids) {
+      const forKids = visible.filter(isKidsChannel);
+      return forKids.length > 0 ? forKids : mergedFreeCatalogChannels.filter(isKidsChannel);
+    }
     return visible.length > 0 ? visible : unfilteredCatalogChannels;
-  }, [unfilteredCatalogChannels, proSettings]);
+  }, [unfilteredCatalogChannels, proSettings, profile.kids, mergedFreeCatalogChannels]);
 
   const { movies: allVodMovies, series: allVodSeries } = useMemo(
-    () =>
-      selectCatalogVod(
+    () => {
+      const vod = selectCatalogVod(
         FREE_VOD_MOVIES,
         FREE_VOD_SERIES,
         xtreamVodMovies,
         xtreamVodSeries,
         catalogMode,
         activeXtreamSourceId
-      ),
-    [xtreamVodMovies, xtreamVodSeries, catalogMode, activeXtreamSourceId]
+      );
+      if (!profile.kids) return vod;
+      return {
+        movies: vod.movies.filter((m) => isKidsVodCategory(m.categoryName)),
+        series: vod.series.filter((m) => isKidsVodCategory(m.categoryName)),
+      };
+    },
+    [xtreamVodMovies, xtreamVodSeries, catalogMode, activeXtreamSourceId, profile.kids]
   );
 
   const [activeChannelId, setActiveChannelId] = useState<string>(() => {
     const savedSettings = normalizeProSettings(readStorage<unknown>(PRO_SETTINGS_STORAGE_KEY, null));
     if (savedSettings.startOnLastChannel) {
-      const savedRecent = readStorage<string[]>(STORAGE_KEYS.RECENT_CHANNELS, []);
+      const savedRecent = readStorage<string[]>(profileKey(STORAGE_KEYS.RECENT_CHANNELS, profileId), []);
       if (savedRecent.length > 0 && savedRecent[0]) {
         return savedRecent[0];
       }
@@ -496,7 +545,7 @@ export default function App() {
     return DEFAULT_CHANNEL_ID;
   });
   const [previousChannelId, setPreviousChannelId] = useState<string | null>(() => {
-    const savedRecent = readStorage<string[]>(STORAGE_KEYS.RECENT_CHANNELS, []);
+    const savedRecent = readStorage<string[]>(profileKey(STORAGE_KEYS.RECENT_CHANNELS, profileId), []);
     return savedRecent.length > 1 ? savedRecent[1] : null;
   });
   const [activeReplay, setActiveReplay] = useState<ReplayItem | null>(null);
@@ -521,13 +570,13 @@ export default function App() {
     writeStorage(STORAGE_KEYS.SOURCES, sources);
   }, [sources]);
   useEffect(() => {
-    writeStorage(STORAGE_KEYS.FAVORITE_FOLDERS, favoriteFolders);
+    writeStorage(profileKey(STORAGE_KEYS.FAVORITE_FOLDERS, profileIdRef.current), favoriteFolders);
   }, [favoriteFolders]);
   useEffect(() => {
     writeStorage(STORAGE_KEYS.ALERTS, alerts);
   }, [alerts]);
   useEffect(() => {
-    writeStorage(STORAGE_KEYS.REPLAY_RESUME, replayResume);
+    writeStorage(profileKey(STORAGE_KEYS.REPLAY_RESUME, profileIdRef.current), replayResume);
   }, [replayResume]);
   useEffect(() => {
     writeStorage(STORAGE_KEYS.THEME_MODE, themeMode);
@@ -539,8 +588,18 @@ export default function App() {
     writeStorage(STORAGE_KEYS.BROWSE_MODE, browseMode);
   }, [browseMode]);
   useEffect(() => {
-    writeStorage(STORAGE_KEYS.RECENT_CHANNELS, recentChannelIds);
+    writeStorage(profileKey(STORAGE_KEYS.RECENT_CHANNELS, profileIdRef.current), recentChannelIds);
   }, [recentChannelIds]);
+  useEffect(() => {
+    writeStorage(profileKey(STORAGE_KEYS.WATCHED, profileIdRef.current), watched);
+  }, [watched]);
+  useEffect(() => {
+    writeStorage(profileKey(STORAGE_KEYS.CHANNEL_MINUTES, profileIdRef.current), channelMinutes);
+  }, [channelMinutes]);
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.PROFILES, profiles);
+    writeStorage(STORAGE_KEYS.ACTIVE_PROFILE, profileId);
+  }, [profiles, profileId]);
   useEffect(() => {
     writeStorage(STORAGE_KEYS.PARENTAL, parental);
   }, [parental]);
@@ -605,12 +664,19 @@ export default function App() {
           (remote) => {
             const fingerprint = JSON.stringify(remote);
             lastCloudFingerprintRef.current = fingerprint;
-            suppressNextCloudWriteRef.current = true;
             setThemeMode(remote.themeMode);
-            if (remote.favoriteFolders.length > 0) setFavoriteFolders(remote.favoriteFolders);
-            if (remote.recentChannelIds.length > 0) setRecentChannelIds(remote.recentChannelIds);
             setAlerts(remote.alerts);
-            setReplayResume(remote.replayResume);
+            // The online account belongs to the main profile
+            if (profileIdRef.current === MAIN_PROFILE_ID) {
+              suppressNextCloudWriteRef.current = true;
+              if (remote.favoriteFolders.length > 0) setFavoriteFolders(remote.favoriteFolders);
+              if (remote.recentChannelIds.length > 0) setRecentChannelIds(remote.recentChannelIds);
+              setReplayResume(remote.replayResume);
+            } else {
+              if (remote.favoriteFolders.length > 0) writeStorage(STORAGE_KEYS.FAVORITE_FOLDERS, remote.favoriteFolders);
+              if (remote.recentChannelIds.length > 0) writeStorage(STORAGE_KEYS.RECENT_CHANNELS, remote.recentChannelIds);
+              writeStorage(STORAGE_KEYS.REPLAY_RESUME, remote.replayResume);
+            }
             setParental(remote.parental);
             setSyncStatus('synced');
             setLastSyncedAt(new Date().toISOString());
@@ -629,7 +695,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!user || !user.emailVerified) return;
+    if (!user || !user.emailVerified || profileId !== MAIN_PROFILE_ID) return;
     const fingerprint = JSON.stringify(cloudPayload);
     if (suppressNextCloudWriteRef.current) {
       suppressNextCloudWriteRef.current = false;
@@ -651,10 +717,10 @@ export default function App() {
     }, 1800);
 
     return () => window.clearTimeout(timer);
-  }, [user, cloudPayload]);
+  }, [user, cloudPayload, profileId]);
 
   const handleManualCloudSync = async () => {
-    if (!user || !user.emailVerified) return;
+    if (!user || !user.emailVerified || profileId !== MAIN_PROFILE_ID) return;
     setSyncStatus('syncing');
     await saveUserProfileToCloud(user.uid, cloudPayload);
     lastCloudFingerprintRef.current = JSON.stringify(cloudPayload);
@@ -737,8 +803,11 @@ export default function App() {
     if (due.length === 0) return;
     due.forEach((c) => requestedAt.set(c.id, Date.now()));
     try {
-      const loaded = await loadXtreamEpg(due);
-      setEpgByChannel((prev) => ({ ...prev, ...loaded }));
+      // The guide answers for 24 channels at a time
+      for (let i = 0; i < due.length; i += 24) {
+        const loaded = await loadXtreamEpg(due.slice(i, i + 24));
+        setEpgByChannel((prev) => ({ ...prev, ...loaded }));
+      }
     } catch {
       due.forEach((c) => requestedAt.delete(c.id));
     }
@@ -884,13 +953,78 @@ export default function App() {
   const handleSelectChannel = useCallback(
     (ch: SportsChannel) => {
       if (isChannelParentallyLocked(ch, parental, sessionUnlocked)) {
-        requestUnlockFor(`${ch.name} (${ch.category})`, () => activateChannelDirectly(ch));
+        // The PIN box cannot be seen under the fullscreen picture
+        const wasFullscreen = Boolean(document.querySelector('[data-testid="video-player-stage"][data-fullscreen="true"]'));
+        if (wasFullscreen) window.dispatchEvent(new Event('xalam:exit-fullscreen'));
+        requestUnlockFor(`${ch.name} (${ch.category})`, () => {
+          activateChannelDirectly(ch);
+          if (wasFullscreen) window.setTimeout(() => window.dispatchEvent(new Event('xalam:enter-fullscreen')), 250);
+        });
         return;
       }
       activateChannelDirectly(ch);
     },
     [parental, sessionUnlocked, requestUnlockFor, activateChannelDirectly]
   );
+
+  /** Picking a channel from a list opens it straight in fullscreen (after the PIN when it is locked). */
+  const handleOpenChannelFullscreen = useCallback(
+    (ch: SportsChannel) => {
+      const open = () => {
+        activateChannelDirectly(ch);
+        window.setTimeout(() => window.dispatchEvent(new Event('xalam:enter-fullscreen')), 250);
+      };
+      if (isChannelParentallyLocked(ch, parental, sessionUnlocked)) {
+        requestUnlockFor(`${ch.name} (${ch.category})`, open);
+        return;
+      }
+      open();
+    },
+    [parental, sessionUnlocked, requestUnlockFor, activateChannelDirectly]
+  );
+
+  // One minute watched = one point for "Vos chaînes"
+  useEffect(() => {
+    if (showWelcomeScreen || section !== 'live' || activeReplay || !activeChannel) return;
+    const id = window.setInterval(() => {
+      const video = document.querySelector('video');
+      if (!video || video.paused || video.readyState < 2) return;
+      setChannelMinutes((prev) => ({ ...prev, [activeChannel.id]: (prev[activeChannel.id] || 0) + 1 }));
+    }, 60000);
+    return () => window.clearInterval(id);
+  }, [showWelcomeScreen, section, activeReplay, activeChannel?.id]);
+
+  const homeChannels = useMemo(() => {
+    const used = Object.keys(channelMinutes).length > 0 || recentChannelIds.length > 2;
+    return used ? topChannels(channelMinutes, recentChannelIds, allChannels) : [];
+  }, [channelMinutes, recentChannelIds, allChannels]);
+  const homeGuideChannels = useMemo(() => {
+    const favourites = allChannels.filter((c) => favoriteIds.has(c.id));
+    const open = (list: SportsChannel[]) => list.filter((c) => !isChannelParentallyLocked(c, parental, sessionUnlocked));
+    const guided = (list: SportsChannel[]) => list.filter((c) => c.sourceId.startsWith('xtream-'));
+    return pickGuideCandidates(guided(open([...homeChannels, ...favourites])), guided(open(allChannels)));
+  }, [homeChannels, allChannels, favoriteIds, parental, sessionUnlocked]);
+  useEffect(() => {
+    if (!showWelcomeScreen) return;
+    void requestEpg(homeGuideChannels);
+    const id = window.setInterval(() => void requestEpg(homeGuideChannels), 5 * 60000);
+    return () => window.clearInterval(id);
+  }, [showWelcomeScreen, homeGuideChannels, requestEpg]);
+
+  /** Films left unfinished, from the sources in use; those started before this list existed are added at the end */
+  const homeWatched = useMemo(() => {
+    const inUse = (sourceId: string) =>
+      catalogMode === 'xtream_only' ? sourceId === activeXtreamSource?.id : sourceId === 'builtin-vod' || sources.some((s) => s.id === sourceId);
+    const list = watched.filter(
+      (w) => inUse(w.item.channelId) && (w.seconds > 10 || w.key.startsWith('series-')) && (!profile.kids || isKidsVodCategory(w.item.competition))
+    );
+    const known = new Set(watched.map((w) => w.key));
+    const older = allVodMovies
+      .map((m) => ({ ...movieToReplay(m), seconds: replayResume[`vod-movie-${m.id}`] || 0 }))
+      .filter((o) => o.seconds > 10 && !known.has(o.meta.key) && !isFinished(o.seconds, o.item.durationMinutes * 60))
+      .map((o): WatchedItem => ({ ...o.meta, item: o.item, seconds: o.seconds, duration: o.item.durationMinutes * 60 }));
+    return [...list, ...older].slice(0, 12);
+  }, [watched, allVodMovies, replayResume, catalogMode, activeXtreamSource?.id, sources, profile.kids]);
 
   const recallChannel = useMemo(() => {
     const candidateId =
@@ -1053,6 +1187,8 @@ export default function App() {
           returnToVodRef.current = false;
           setActiveReplay(null);
           setSection('vod');
+          if (returnToHomeRef.current) setShowWelcomeScreen(true);
+          returnToHomeRef.current = false;
           if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
           return true;
         }
@@ -1078,6 +1214,8 @@ export default function App() {
       case 'exit_replay':
         setActiveReplay(null);
         if (returnToVodRef.current) setSection('vod');
+        if (returnToHomeRef.current) setShowWelcomeScreen(true);
+        returnToHomeRef.current = false;
         returnToVodRef.current = false;
         return true;
       case 'go_live':
@@ -1402,6 +1540,11 @@ export default function App() {
           window.dispatchEvent(new CustomEvent('xalam:seek', { detail: arrowDir === 'right' ? 15 : -15 }));
           return;
         }
+        // Left opens the channel list, unless the viewer is already moving across the controls
+        if (arrowDir === 'left' && !activeReplay && !(osdOpen && stage?.contains(activeEl))) {
+          window.dispatchEvent(new Event('xalam:open-channel-list'));
+          return;
+        }
         if (revealFullscreenControls()) return;
         const buttons = Array.from(stage?.querySelectorAll<HTMLElement>('[data-tv-zone="player"]') || []);
         if (buttons.length === 0) return;
@@ -1675,6 +1818,7 @@ export default function App() {
     setCustomChannels((prev) => prev.filter((c) => c.sourceId !== sourceId));
     setXtreamVodMovies((prev) => prev.filter((m) => m.sourceId !== sourceId));
     setXtreamVodSeries((prev) => prev.filter((s) => s.sourceId !== sourceId));
+    setWatched((prev) => prev.filter((w) => w.item.channelId !== sourceId));
     delete xtreamSessionCredsRef.current[sourceId];
     setLocalXtreamCreds((prev) => {
       if (!(sourceId in prev)) return prev;
@@ -1914,6 +2058,8 @@ export default function App() {
 
   const handlePlayReplay = (item: ReplayItem) => {
     returnToVodRef.current = false;
+    returnToHomeRef.current = false;
+    setVodMeta(null);
     setActiveReplay(item);
     setSection('live');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1938,9 +2084,99 @@ export default function App() {
     handlePlayReplay(dynamicReplay);
   };
 
-  const handleSaveReplayProgress = useCallback((replayId: string, seconds: number) => {
-    setReplayResume((prev) => (prev[replayId] === seconds ? prev : { ...prev, [replayId]: seconds }));
+  /** Films and episodes: always in fullscreen, remembered in "Continuer" */
+  const handlePlayVod = (item: ReplayItem, meta: PlayMeta, fromHome = false) => {
+    handlePlayReplay(item);
+    returnToVodRef.current = true;
+    returnToHomeRef.current = fromHome;
+    setVodMeta(meta);
+    setWatched((prev) => startWatching(prev, item, meta));
+    setShowWelcomeScreen(false);
+    window.setTimeout(() => window.dispatchEvent(new Event('xalam:enter-fullscreen')), 250);
+  };
+
+  const nextEpisode = activeReplay ? vodMeta?.next[0] || null : null;
+  const handlePlayNextEpisode = () => {
+    if (!vodMeta || vodMeta.next.length === 0) return;
+    handlePlayVod(vodMeta.next[0], { ...vodMeta, next: vodMeta.next.slice(1) }, returnToHomeRef.current);
+  };
+
+  const handleResumeFromHome = (entry: WatchedItem) => {
+    const play = () => handlePlayVod(entry.item, { key: entry.key, posterUrl: entry.posterUrl, next: entry.next }, true);
+    if (isScopeParentallyLocked('VOD', parental, sessionUnlocked)) requestUnlockFor('Catalogue VOD (Films & Séries)', play);
+    else play();
+  };
+
+  const handleOpenChannelFromHome = (ch: SportsChannel) => {
+    const open = () => {
+      setShowWelcomeScreen(false);
+      activateChannelDirectly(ch);
+      window.setTimeout(() => window.dispatchEvent(new Event('xalam:enter-fullscreen')), 250);
+    };
+    if (isChannelParentallyLocked(ch, parental, sessionUnlocked)) requestUnlockFor(`${ch.name} (${ch.category})`, open);
+    else open();
+  };
+
+  const handleSaveReplayProgress = useCallback((replayId: string, seconds: number, duration: number) => {
+    const resumeAt = isFinished(seconds, duration) ? 0 : seconds;
+    setReplayResume((prev) => (prev[replayId] === resumeAt ? prev : { ...prev, [replayId]: resumeAt }));
+    setWatched((prev) => saveWatched(prev, replayId, seconds, duration));
   }, []);
+
+  const closeProfiles = () => {
+    setProfilesOpen(false);
+    // The remote needs a starting point once the dialog is gone
+    window.setTimeout(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      document.querySelector<HTMLElement>('[data-testid="home-tile-live"], [data-tv-active="true"]')?.focus();
+    }, 120);
+  };
+
+  const loadProfile = (next: ViewerProfile) => {
+    const read = <T,>(key: string, fallback: T) => readStorage<T>(profileKey(key, next.id), fallback);
+    const isMain = next.id === MAIN_PROFILE_ID;
+    const recents = read<string[]>(STORAGE_KEYS.RECENT_CHANNELS, isMain ? [DEFAULT_CHANNEL_ID, 'a2i-tv-sn'] : []);
+    setProfileId(next.id);
+    setFavoriteFolders(read(STORAGE_KEYS.FAVORITE_FOLDERS, isMain ? DEFAULT_FOLDERS : EMPTY_FOLDERS));
+    setRecentChannelIds(recents);
+    setReplayResume(read(STORAGE_KEYS.REPLAY_RESUME, {}));
+    setWatched(read(STORAGE_KEYS.WATCHED, []));
+    setChannelMinutes(read(STORAGE_KEYS.CHANNEL_MINUTES, {}));
+    setActiveReplay(null);
+    setVodMeta(null);
+    setActiveChannelId(recents[0] || DEFAULT_CHANNEL_ID);
+    setPreviousChannelId(recents[1] || null);
+    resetChannelFilters();
+    setSection('live');
+    if (next.kids) setSessionUnlocked(false);
+    closeProfiles();
+    setShowWelcomeScreen(true);
+  };
+
+  const handleSelectProfile = (next: ViewerProfile) => {
+    if (next.id === profile.id) return closeProfiles();
+    if (profile.kids && !next.kids && parental.enabled && parental.pinHash) {
+      requestUnlockFor(`Profil ${next.name}`, () => loadProfile(next));
+      return;
+    }
+    loadProfile(next);
+  };
+
+  const handleSaveProfile = (next: ViewerProfile) => {
+    const exists = profiles.some((p) => p.id === next.id);
+    setProfiles((prev) => (exists ? prev.map((p) => (p.id === next.id ? next : p)) : [...prev, next]));
+  };
+
+  const handleDeleteProfile = (id: string) => {
+    setProfiles((prev) => prev.filter((p) => p.id !== id));
+    [
+      STORAGE_KEYS.FAVORITE_FOLDERS,
+      STORAGE_KEYS.RECENT_CHANNELS,
+      STORAGE_KEYS.REPLAY_RESUME,
+      STORAGE_KEYS.WATCHED,
+      STORAGE_KEYS.CHANNEL_MINUTES,
+    ].forEach((key) => localStorage.removeItem(profileKey(key, id)));
+  };
 
   const cycleThemeMode = () => {
     setThemeMode((prev) => (prev === 'auto' ? 'dark' : prev === 'dark' ? 'light' : 'auto'));
@@ -2117,6 +2353,44 @@ export default function App() {
       />
     ) : null;
 
+  const parentalModalNode = parentalModal.open ? (
+        <ParentalModal
+          mode={parentalModal.mode}
+          unlockTargetLabel={parentalModal.targetLabel}
+          config={parental}
+          sessionUnlocked={sessionUnlocked}
+          onUpdateConfig={(next) => {
+            setParental(next);
+            if (!next.enabled) setSessionUnlocked(false);
+          }}
+          onSessionUnlock={() => {
+            setSessionUnlocked(true);
+            const pending = pendingUnlockActionRef.current;
+            pendingUnlockActionRef.current = null;
+            if (pending) pending();
+          }}
+          onSessionLock={() => setSessionUnlocked(false)}
+          onClose={() => {
+            pendingUnlockActionRef.current = null;
+            setParentalModal((p) => ({ ...p, open: false }));
+          }}
+        />
+      ) : null;
+
+  const profilesNode = profilesOpen ? (
+    <ProfilePicker
+      profiles={profiles}
+      activeId={profile.id}
+      hasPin={parental.enabled && Boolean(parental.pinHash)}
+      onSelect={handleSelectProfile}
+      onSave={handleSaveProfile}
+      onDelete={handleDeleteProfile}
+      onCreatePin={() => setParentalModal({ open: true, mode: 'settings' })}
+      onClose={closeProfiles}
+    />
+  ) : null;
+  const hasHomeRows = homeWatched.length > 0 || homeChannels.length > 0 || Object.values(epgByChannel).some((p) => p.length > 0);
+
   const castModalNode = castModalOpen ? (
     <CastStudioModal
       cast={cast}
@@ -2211,8 +2485,26 @@ export default function App() {
             onRefreshXtreamSource={handleRefreshXtreamSource}
             onForgetLocalXtreamCreds={handleForgetLocalXtreamCreds}
             onConnectXtreamOnly={handleConnectXtreamOnly}
+            profile={profile}
+            kidsCounts={profile.kids ? { channels: allChannels.length, movies: allVodMovies.length, series: allVodSeries.length } : null}
+            profileColor={profileColor(profiles, profile.id)}
+            onOpenProfiles={() => setProfilesOpen(true)}
+            rows={
+              hasHomeRows ? (
+                <HomeRows
+                  watched={homeWatched}
+                  channels={homeChannels}
+                  guideChannels={homeGuideChannels}
+                  epgPrograms={epgPrograms}
+                  onResume={handleResumeFromHome}
+                  onOpenChannel={handleOpenChannelFromHome}
+                />
+              ) : null
+            }
           />
+          {profilesNode}
         </div>
+        {parentalModalNode}
         {settingsModalNode}
         {castModalNode}
         {tvCastOverlayNode}
@@ -2312,6 +2604,8 @@ export default function App() {
             })}
           </nav>
 
+          {!profile.kids && (
+            <>
           <button
             type="button"
             data-tv-zone="nav"
@@ -2336,6 +2630,8 @@ export default function App() {
           >
             <Settings className="w-5 h-5" />
           </button>
+            </>
+          )}
           <TvClock />
         </div>
       </header>
@@ -2444,13 +2740,17 @@ export default function App() {
               setLiveSearchQuery('');
               setSelectedGroup(group);
             }}
-            onSelectChannel={handleSelectChannel}
+            onSelectChannel={handleOpenChannelFullscreen}
             onToggleFavorite={handleToggleFavorite}
             onPrevChannel={() => zapChannel(-1)}
             onNextChannel={() => zapChannel(1)}
             onVerifyChannel={verifyChannel}
             onExitReplay={() => setActiveReplay(null)}
             onSaveReplayProgress={handleSaveReplayProgress}
+            nextEpisode={nextEpisode}
+            onPlayNextEpisode={handlePlayNextEpisode}
+            onQuickSelect={handleSelectChannel}
+            onNeedGuide={requestEpg}
             onRefreshXtream={
               activeXtreamSource
                 ? () => void handleRefreshXtreamSource(activeXtreamSource.id)
@@ -2466,8 +2766,8 @@ export default function App() {
             recallChannel={recallChannel}
             onRecallChannel={handleRecallChannel}
             hiddenCountryCount={proSettings.hiddenCountries.length}
-            onOpenSettings={() => setSettingsModalOpen(true)}
-            onOpenCast={handleOpenCastFromPlayer}
+            onOpenSettings={profile.kids ? undefined : () => setSettingsModalOpen(true)}
+            onOpenCast={profile.kids ? undefined : handleOpenCastFromPlayer}
           />
         </main>
       ) : section === 'vod' ? (
@@ -2478,11 +2778,7 @@ export default function App() {
             tab={vodTab}
             onChangeTab={setVodTab}
             resumeMap={replayResume}
-            onPlayVod={(item) => {
-              handlePlayReplay(item);
-              returnToVodRef.current = true;
-              window.setTimeout(() => window.dispatchEvent(new Event('xalam:enter-fullscreen')), 250);
-            }}
+            onPlayVod={(item, meta) => handlePlayVod(item, meta)}
             onLoadXtreamSeriesEpisodes={handleLoadXtreamSeriesEpisodes}
             onOpenSources={handleOpenSourcesModal}
           />
@@ -2496,7 +2792,7 @@ export default function App() {
               activeChannel?.id || WORLD_FREE_SPORTS_CHANNELS[0].id,
               ...recentChannelIds,
             ]}
-            onOpenInMainPlayer={(ch) => handleSelectChannel(ch)}
+            onOpenInMainPlayer={handleOpenChannelFullscreen}
             onExitMultiView={() => setSection('live')}
           />
         )}
@@ -2507,7 +2803,7 @@ export default function App() {
             onRequestPrograms={requestEpg}
             programs={epgPrograms}
             alerts={alerts}
-            onWatchChannel={handleSelectChannel}
+            onWatchChannel={handleOpenChannelFullscreen}
             onPlayProgramReplay={handlePlayProgramReplay}
             onToggleProgramAlert={handleToggleProgramAlert}
             epgOffsetHours={proSettings.epgOffsetHours}
@@ -2552,7 +2848,7 @@ export default function App() {
             onAddChannelToFolder={handleAddChannelToFolder}
             onRemoveChannelFromFolder={handleRemoveChannelFromFolder}
             onMoveChannelInFolder={handleMoveChannelInFolder}
-            onWatchChannel={handleSelectChannel}
+            onWatchChannel={handleOpenChannelFullscreen}
           />
         )}
 
@@ -2591,30 +2887,7 @@ export default function App() {
         </div>
       )}
 
-      {parentalModal.open && (
-        <ParentalModal
-          mode={parentalModal.mode}
-          unlockTargetLabel={parentalModal.targetLabel}
-          config={parental}
-          sessionUnlocked={sessionUnlocked}
-          onUpdateConfig={(next) => {
-            setParental(next);
-            if (!next.enabled) setSessionUnlocked(false);
-          }}
-          onSessionUnlock={() => {
-            setSessionUnlocked(true);
-            const pending = pendingUnlockActionRef.current;
-            pendingUnlockActionRef.current = null;
-            if (pending) pending();
-          }}
-          onSessionLock={() => setSessionUnlocked(false)}
-          onClose={() => {
-            pendingUnlockActionRef.current = null;
-            setParentalModal((p) => ({ ...p, open: false }));
-          }}
-        />
-      )}
-
+      {parentalModalNode}
       {settingsModalNode}
       {castModalNode}
       {tvCastOverlayNode}

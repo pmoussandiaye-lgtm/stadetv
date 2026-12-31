@@ -17,7 +17,9 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  List,
   ShieldAlert,
+  SkipForward,
   SlidersHorizontal,
   Square,
   Star,
@@ -54,6 +56,8 @@ import {
 } from '../utils/proSettings';
 import { useTvLocalDialog } from '../utils/tvLocalDialog';
 import { XalamWatermark } from './XalamWatermark';
+import { ChannelLogo } from './ChannelLogo';
+import { QuickChannelList } from './QuickChannelList';
 import {
   formatDvrDuration,
   getNativeDvrStatus,
@@ -122,7 +126,13 @@ interface VideoPlayerProps {
   onVerifyChannel: (channel: SportsChannel) => void;
   onExitReplay: () => void;
   replayProgressSeconds: number;
-  onSaveReplayProgress: (replayId: string, seconds: number) => void;
+  onSaveReplayProgress: (replayId: string, seconds: number, duration: number) => void;
+  nextEpisode?: ReplayItem | null;
+  onPlayNextEpisode?: () => void;
+  quickChannels?: SportsChannel[];
+  epgPrograms?: EpgProgram[];
+  onQuickSelect?: (channel: SportsChannel) => void;
+  onNeedGuide?: (channels: SportsChannel[]) => void;
   tvMode: boolean;
   compactTv?: boolean;
   watermarkConfig?: ChannelWatermarkConfig;
@@ -148,6 +158,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onExitReplay,
   replayProgressSeconds,
   onSaveReplayProgress,
+  nextEpisode = null,
+  onPlayNextEpisode,
+  quickChannels = [],
+  epgPrograms = [],
+  onQuickSelect,
+  onNeedGuide,
   tvMode,
   compactTv = false,
   watermarkConfig = DEFAULT_WATERMARK_CONFIG,
@@ -209,6 +225,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const osdTimerRef = useRef<number | null>(null);
   const externalPlayerRef = useRef(false);
   const triedNativeRef = useRef('');
+  const lastLoadAtRef = useRef(0);
+  const [listOpen, setListOpen] = useState(false);
+  const playNextRef = useRef(onPlayNextEpisode);
+  playNextRef.current = onPlayNextEpisode;
+  /** End of an episode: seconds before the next one starts, or null when nothing is counting */
+  const [nextUp, setNextUp] = useState<{ left: number | null } | null>(null);
 
   const activeTitle = replayItem ? replayItem.title : channel?.name || 'Sélectionnez une chaîne';
   const activeUrl = replayItem ? replayItem.streamUrl : channel?.streamUrl || '';
@@ -484,6 +506,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [isFullscreen, isPlaying, playerState, channel?.id, replayItem?.id, moreMenuOpen]);
 
   useTvLocalDialog(moreMenuOpen, () => setMoreMenuOpen(false));
+  useTvLocalDialog(listOpen, () => setListOpen(false));
+  useTvLocalDialog(nextUp !== null, () => setNextUp(null));
+
+  useEffect(() => setNextUp(null), [replayItem?.id, channel?.id]);
+  useEffect(() => setListOpen(false), [isFullscreen, replayItem?.id]);
+
+  useEffect(() => {
+    if (!nextUp || nextUp.left === null) return;
+    const id = window.setTimeout(() => {
+      if (nextUp.left! > 1) setNextUp({ left: nextUp.left! - 1 });
+      else {
+        setNextUp(null);
+        playNextRef.current?.();
+      }
+    }, 1000);
+    return () => window.clearTimeout(id);
+  }, [nextUp]);
 
   useEffect(() => {
     const show = () => pokeOsd();
@@ -494,10 +533,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const enter = () => {
       if (!isFullscreen) void toggleFullscreen();
     };
+    const openList = () => setListOpen(true);
+    window.addEventListener('xalam:open-channel-list', openList);
     window.addEventListener('xalam:enter-fullscreen', enter);
     window.addEventListener('xalam:show-osd', show);
     window.addEventListener('xalam:seek', seek);
     return () => {
+      window.removeEventListener('xalam:open-channel-list', openList);
       window.removeEventListener('xalam:enter-fullscreen', enter);
       window.removeEventListener('xalam:show-osd', show);
       window.removeEventListener('xalam:seek', seek);
@@ -508,6 +550,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const resumeRef = useRef<'none' | 'live' | 'replay'>('none');
   useEffect(() => {
     const pause = () => {
+      // Nobody is watching any more: the next episode waits
+      setNextUp((n) => (n ? { left: null } : n));
       const video = videoRef.current;
       if (!video || resumeRef.current !== 'none') return;
       if (video.paused && !externalPlayerRef.current) return;
@@ -732,25 +776,33 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
 
     const isVideoFile = /\.(mp4|mkv|mov|webm|avi)(\?|$)/i.test(targetUrl);
-    if (isVideoFile || !Hls.isSupported()) {
-      startNative(handleStreamFailure);
-    } else if (isNativeApp() && targetUrl.startsWith('http://')) {
-      // Provider streams often lack CORS headers: the Android player does not need them
-      startNative(() => {
-        if (cancelled || failed) return;
-        video.onerror = null;
-        video.onloadedmetadata = null;
-        video.removeAttribute('src');
+    const start = () => {
+      if (isVideoFile || !Hls.isSupported()) {
+        startNative(handleStreamFailure);
+      } else if (isNativeApp() && targetUrl.startsWith('http://')) {
+        // Provider streams often lack CORS headers: the Android player does not need them
+        startNative(() => {
+          if (cancelled || failed) return;
+          video.onerror = null;
+          video.onloadedmetadata = null;
+          video.removeAttribute('src');
+          startHls();
+        });
+      } else if (targetUrl.includes('.m3u8') || !video.canPlayType('application/vnd.apple.mpegurl')) {
         startHls();
-      });
-    } else if (targetUrl.includes('.m3u8') || !video.canPlayType('application/vnd.apple.mpegurl')) {
-      startHls();
-    } else {
-      startNative(handleStreamFailure);
-    }
+      } else {
+        startNative(handleStreamFailure);
+      }
+    };
+    // Channel surfing: only the channel where the viewer stops is opened (one stream per subscription)
+    const surfing = Date.now() - lastLoadAtRef.current < 900;
+    lastLoadAtRef.current = Date.now();
+    const startTimer = surfing ? window.setTimeout(start, 400) : 0;
+    if (!surfing) start();
 
     return () => {
       cancelled = true;
+      window.clearTimeout(startTimer);
       window.clearTimeout(watchdog);
       video.onerror = null;
       video.onloadedmetadata = null;
@@ -785,8 +837,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setSeekableStart(0);
         setSeekableEnd(0);
       }
-      if (replayItem && video.currentTime > 5 && Math.floor(video.currentTime) % 5 === 0) {
-        onSaveReplayProgress(replayItem.id, Math.floor(video.currentTime));
+      if (replayItem && !usingFallbackStream && video.currentTime > 5 && Math.floor(video.currentTime) % 5 === 0) {
+        onSaveReplayProgress(replayItem.id, Math.floor(video.currentTime), Number.isFinite(video.duration) ? video.duration : 0);
       }
     };
 
@@ -795,18 +847,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setPlayerState((prev) => (prev === 'loading' ? (usingFallbackStream ? 'fallback' : 'playing') : prev));
     };
     const onPause = () => setIsPlaying(false);
+    const onEnded = () => {
+      if (!replayItem || usingFallbackStream) return;
+      const total = Number.isFinite(video.duration) ? video.duration : video.currentTime;
+      onSaveReplayProgress(replayItem.id, Math.floor(total), total);
+      if (nextEpisode) setNextUp({ left: 10 });
+    };
 
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('play', onPlay);
     video.addEventListener('playing', onPlay);
     video.addEventListener('pause', onPause);
+    video.addEventListener('ended', onEnded);
     return () => {
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('play', onPlay);
       video.removeEventListener('playing', onPlay);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('ended', onEnded);
     };
-  }, [replayItem, onSaveReplayProgress, usingFallbackStream]);
+  }, [replayItem, onSaveReplayProgress, usingFallbackStream, nextEpisode]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -1180,7 +1240,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const objectFitClass =
     aspectMode === 'cover' ? 'object-cover' : aspectMode === 'fill' ? 'object-fill' : 'object-contain';
 
-  const osdHidden = (isFullscreen || compactTv) && !osdVisible;
+  const osdHidden = listOpen || nextUp !== null || ((isFullscreen || compactTv) && !osdVisible);
+  const dense = compactTv && !isFullscreen;
   const chNum = String(channel?.number || channelIndex + 1).padStart(2, '0');
 
   return (
@@ -1281,14 +1342,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         )}
 
         {/* Center Buffering / Error / Play Gate */}
-        {(playerState === 'loading' || playerState === 'error' || !isPlaying) && (
+        {(playerState === 'loading' || playerState === 'error' || !isPlaying) && nextUp === null && (
           <div className="pointer-events-none absolute inset-x-0 top-0 bottom-24 z-20 flex flex-col items-center justify-center gap-3 bg-black/40 px-4 text-center text-white">
             {playerState === 'loading' ? (
-              <div className="flex flex-col items-center gap-2">
-                <RefreshCw className="w-7 h-7 animate-spin text-[#D9381E]" />
-                <p className="text-xs font-mono-num tracking-wide text-white/80">
-                  Chargement…
+              <div role="status" data-testid="channel-loading-card" className="flex flex-col items-center gap-3 max-w-[80%]">
+                {channel && !replayItem && (
+                  <ChannelLogo channel={channel} className={dense ? 'w-24 h-12 text-2xl' : 'w-44 h-24 text-5xl'} />
+                )}
+                <p className={`font-display font-semibold leading-tight ${dense ? 'text-lg' : 'text-3xl'}`}>
+                  {!replayItem && <span className="text-[#FF5A36] mr-3">{chNum}</span>}
+                  {activeTitle}
                 </p>
+                {!replayItem && currentProgram && !dense && <p className="text-base text-white/80">{currentProgram.title}</p>}
+                <RefreshCw aria-label="Chargement" className="w-5 h-5 animate-spin text-white/70" />
               </div>
             ) : playerState === 'error' ? (
               <div className="pointer-events-auto flex flex-col items-center gap-3 max-w-md">
@@ -1358,7 +1424,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 : 'Veille';
 
           const hideBar = osdHidden;
-          const dense = compactTv && !isFullscreen;
 
           return (
             <div
@@ -1653,6 +1718,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     </button>
                   )}
 
+                  {!replayItem && isFullscreen && quickChannels.length > 1 && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      data-testid="player-list-btn"
+                      onClick={() => setListOpen(true)}
+                      aria-label="Liste des chaînes"
+                      className="px-2.5 h-9 bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <List className="w-4 h-4" />
+                      <span className="hidden sm:inline">Chaînes</span>
+                    </button>
+                  )}
+
+                  {replayItem && nextEpisode && (
+                    <button
+                      type="button"
+                      data-tv-zone="player"
+                      data-tv-index={nextPlayerIndex()}
+                      data-testid="player-next-episode-btn"
+                      onClick={onPlayNextEpisode}
+                      aria-label="Épisode suivant"
+                      className="px-2.5 h-9 bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <SkipForward className="w-4 h-4" />
+                      {!dense && <span className="hidden sm:inline">Épisode suivant</span>}
+                    </button>
+                  )}
+
                   <div className="inline-flex items-center gap-1.5 pl-1">
                     <button
                       type="button"
@@ -1755,6 +1850,48 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
           );
         })()}
+
+        {listOpen && onQuickSelect && onNeedGuide && (
+          <QuickChannelList
+            channels={quickChannels}
+            activeId={channel?.id}
+            epgPrograms={epgPrograms}
+            onNeedGuide={onNeedGuide}
+            onSelect={onQuickSelect}
+            onClose={() => setListOpen(false)}
+          />
+        )}
+
+        {nextUp && nextEpisode && (
+          <div
+            role="dialog"
+            aria-label="Épisode suivant"
+            data-local-dialog="true"
+            data-testid="next-episode-card"
+            className="absolute right-[5%] bottom-[8%] z-40 w-[380px] max-w-[90%] p-5 bg-[#0A0C0F]/95 text-white space-y-3"
+          >
+            <p className="text-sm text-[#C8CBD2]">
+              {nextUp.left === null ? 'Épisode suivant' : `Épisode suivant dans ${nextUp.left} s`}
+            </p>
+            <p className="text-lg font-semibold leading-snug line-clamp-2">{nextEpisode.title}</p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                data-tv-autofocus="true"
+                onClick={() => {
+                  setNextUp(null);
+                  onPlayNextEpisode?.();
+                }}
+                className="h-11 px-5 bg-[#D9381E] text-sm font-semibold inline-flex items-center gap-2"
+              >
+                <Play className="w-4 h-4 fill-current" /> Regarder
+              </button>
+              <button type="button" onClick={() => setNextUp(null)} className="h-11 px-5 bg-white/10 text-sm font-semibold">
+                Annuler
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* DVR / Hardware Decoder Notice */}

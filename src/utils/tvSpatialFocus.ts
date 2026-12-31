@@ -155,7 +155,11 @@ export function moveSpatialFocusInContainer(
   };
   // Up/Down stay inside a scrolling column (list or poster grid) as long as it has a next row
   const column = direction === 'up' || direction === 'down' ? activeEl.closest('[data-tv-column]') : null;
-  const nextEl =
+  // Left/Right never leave a horizontal row of cards
+  const row = direction === 'left' || direction === 'right' ? activeEl.closest('[data-tv-row]') : null;
+  const nextEl = row
+    ? findNextSpatialCandidate(from, candidates.filter((c) => row.contains(c.id)), direction)
+    :
     (column && findNextSpatialCandidate(from, candidates.filter((c) => column.contains(c.id)), direction)) ||
     findNextSpatialCandidate(from, candidates, direction);
 

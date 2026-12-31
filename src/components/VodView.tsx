@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Play, Search, X } from 'lucide-react';
 import type { ReplayItem, SeriesEpisode, VodMovieItem, VodSeriesItem } from '../types/iptv';
 import { SPORT_BACKDROPS } from '../data/mediaAssets';
+import { episodeCode, episodeToReplay, movieToReplay, type PlayMeta } from '../utils/viewing';
 import { useGrowingCount, useTvLocalDialog } from '../utils/tvLocalDialog';
 
 interface VodViewProps {
@@ -10,7 +11,7 @@ interface VodViewProps {
   tab: 'movies' | 'series';
   onChangeTab: (tab: 'movies' | 'series') => void;
   resumeMap: Record<string, number>;
-  onPlayVod: (item: ReplayItem) => void;
+  onPlayVod: (item: ReplayItem, meta: PlayMeta) => void;
   onLoadXtreamSeriesEpisodes?: (seriesItem: VodSeriesItem) => Promise<SeriesEpisode[]>;
   onOpenSources: () => void;
 }
@@ -19,8 +20,6 @@ const ALL = 'Tous';
 const RESUME = '__RESUME__';
 /** Where the viewer was, so Back from a film returns to the same poster. */
 let lastPlace = { tab: '', category: ALL, id: '' };
-const episodeCode = (ep: SeriesEpisode) =>
-  `S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')}`;
 
 /** Films and series: categories on the left, posters on the right, everything reachable with the remote. */
 export const VodView: React.FC<VodViewProps> = ({
@@ -78,38 +77,15 @@ export const VodView: React.FC<VodViewProps> = ({
 
   const [count, reach] = useGrowingCount(shown.length, `${tab}|${category}|${search}`, 60, shown.findIndex((i) => i.id === lastPlace.id) + 20);
 
-  const playMovie = (movie: VodMovieItem) =>
-    onPlayVod({
-      id: `vod-movie-${movie.id}`,
-      channelId: movie.sourceId,
-      channelName: movie.sourceName,
-      title: movie.title,
-      competition: movie.categoryName,
-      category: 'Cinéma & Séries',
-      country: movie.language,
-      dateLabel: movie.year ? `VOD · ${movie.year}` : 'VOD Film',
-      durationMinutes: movie.durationMinutes,
-      scoreSummary: movie.rating ? `Note ${movie.rating}/10` : undefined,
-      streamUrl: movie.streamUrl,
-      backdropKey: movie.backdropKey,
-      quality: movie.quality,
-    });
+  const playMovie = (movie: VodMovieItem) => {
+    const { item, meta } = movieToReplay(movie);
+    onPlayVod(item, meta);
+  };
 
-  const playEpisode = (s: VodSeriesItem, ep: SeriesEpisode) =>
-    onPlayVod({
-      id: `vod-ep-${s.id}-${ep.id}`,
-      channelId: s.sourceId,
-      channelName: s.title,
-      title: `${episodeCode(ep)} — ${ep.title}`,
-      competition: s.categoryName,
-      category: 'Cinéma & Séries',
-      country: s.language,
-      dateLabel: s.year ? `Série · ${s.year}` : 'Série VOD',
-      durationMinutes: ep.durationMinutes,
-      streamUrl: ep.streamUrl,
-      backdropKey: s.backdropKey,
-      quality: '1080p',
-    });
+  const playEpisode = (s: VodSeriesItem, ep: SeriesEpisode) => {
+    const { item, meta } = episodeToReplay(s, episodes, ep);
+    onPlayVod(item, meta);
+  };
 
   const openSeriesDialog = async (s: VodSeriesItem) => {
     setOpenSeries(s);

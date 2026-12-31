@@ -25,6 +25,7 @@ import { useTvLocalDialog } from '../utils/tvLocalDialog';
 import { XalamBrandMark } from './XalamWatermark';
 import { PromoShowcaseSection } from './PromoShowcaseSection';
 import { TvClock } from './TvClock';
+import type { ViewerProfile } from '../utils/viewing';
 
 export type HomeTarget = 'live' | 'movies' | 'series' | 'epg' | 'multiview' | 'favorites';
 
@@ -43,6 +44,13 @@ interface WelcomeScreenProps {
   promoShowcase: PromoShowcaseConfig;
   castActive?: boolean;
   castRoomCode?: string;
+  profile: ViewerProfile;
+  /** What a kids profile can really open */
+  kidsCounts: { channels: number; movies: number; series: number } | null;
+  profileColor: string;
+  onOpenProfiles: () => void;
+  /** "Continuer", "Vos chaînes" and "En ce moment", or null when there is nothing to propose yet */
+  rows: React.ReactNode | null;
   onOpenPromoSettings: () => void;
   onOpenSettings: () => void;
   onOpenCast: () => void;
@@ -66,7 +74,9 @@ const input =
   'w-full h-11 px-3 text-sm border border-[#2A2D34] bg-[#0B0C0E] text-[#F3F2EE] placeholder:text-[#7E828C] focus:outline-none focus:border-[#D9381E]';
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
-  const { xtreamSources, activeSourceId, autoLaunchMode, promoShowcase } = props;
+  const { xtreamSources, activeSourceId, autoLaunchMode, promoShowcase, profile, rows } = props;
+  const kids = profile.kids;
+  const compact = rows !== null;
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [rememberCreds, setRememberCreds] = useState(true);
   const [form, setForm] = useState({ server: '', user: '', pass: '', name: '' });
@@ -80,9 +90,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   }, []);
 
   const active = xtreamSources.find((s) => s.id === activeSourceId) || null;
-  const channelCount = active ? props.xtreamChannelCounts[active.id] ?? active.channelCount : props.builtinChannelCount;
-  const movieCount = active ? active.xtreamVodCount || 0 : props.builtinMovieCount;
-  const seriesCount = active ? active.xtreamSeriesCount || 0 : props.builtinSeriesCount;
+  const channelCount = props.kidsCounts ? props.kidsCounts.channels : active ? props.xtreamChannelCounts[active.id] ?? active.channelCount : props.builtinChannelCount;
+  const movieCount = props.kidsCounts ? props.kidsCounts.movies : active ? active.xtreamVodCount || 0 : props.builtinMovieCount;
+  const seriesCount = props.kidsCounts ? props.kidsCounts.series : active ? active.xtreamSeriesCount || 0 : props.builtinSeriesCount;
   const expiration = active ? formatXtreamExpiration(active.xtreamExpDate) : null;
   const open = (target: HomeTarget) => () => props.onOpenTarget(target, active ? active.id : null);
 
@@ -129,7 +139,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
     },
     { id: 'watch', label: 'Ensemble', Icon: Users, onClick: props.onOpenWatch },
     { id: 'settings', label: 'Paramètres', Icon: Settings, onClick: props.onOpenSettings },
-  ];
+  ].filter((t) => !kids || !['cast', 'watch', 'settings'].includes(t.id));
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0A0C0F] text-[#F3F2EE]">
@@ -140,7 +150,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
             <span>Xalam</span>
             <span className="text-[#FF5A36] -ml-1">Pro</span>
           </span>
-          <button
+          {!kids && <button
             type="button"
             data-testid="home-source-btn"
             onClick={() => {
@@ -154,11 +164,25 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               {active ? `Abonnement : ${active.name}` : xtreamSources.length > 0 ? 'Chaînes gratuites' : 'Ajouter mon abonnement Xtream'}
             </span>
             {xtreamSources.length > 0 && <span className="text-[#9BA0AB] shrink-0">Changer</span>}
+          </button>}
+          <button
+            type="button"
+            data-testid="home-profile-btn"
+            aria-label={`Profil : ${profile.name}. Changer de profil`}
+            onClick={props.onOpenProfiles}
+            className="h-11 pl-1.5 pr-3 bg-[#171B22] hover:bg-[#1E232C] text-sm inline-flex items-center gap-2.5 min-w-0 max-w-[150px] shrink-0"
+          >
+            <span aria-hidden="true" style={{ backgroundColor: props.profileColor }} className="w-8 h-8 shrink-0 inline-flex items-center justify-center font-display text-base font-bold text-white">
+              {profile.name.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="truncate">{profile.name}</span>
           </button>
-          <TvClock withDate />
+          <span className="hidden sm:block">
+            <TvClock withDate />
+          </span>
         </header>
 
-        <div className="flex-1 min-h-[260px] sm:min-h-[130px] sm:max-h-[460px] grid grid-cols-2 sm:grid-cols-[1.5fr_1fr_1fr] gap-3 sm:gap-4">
+        <div className={`${compact ? 'sm:h-[clamp(92px,18vh,150px)]' : 'flex-1 min-h-[260px] sm:min-h-[130px] sm:max-h-[460px]'} grid grid-cols-2 sm:grid-cols-[1.5fr_1fr_1fr] gap-3 sm:gap-4`}>
           {mainTiles.map(({ id, label, detail, Icon }) => {
             const isLive = id === 'live';
             return (
@@ -169,11 +193,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                 data-tv-card="true"
                 data-testid={`home-tile-${id}`}
                 onClick={open(id)}
-                className={`p-4 sm:p-5 text-left flex flex-col justify-between ${
+                className={`text-left flex ${compact ? 'items-center gap-4 px-4 sm:px-5 py-3' : 'p-4 sm:p-5 flex-col justify-between'} ${
                   isLive ? 'col-span-2 sm:col-span-1 bg-[#D9381E] text-white' : 'bg-[#171B22] hover:bg-[#1E232C]'
                 }`}
               >
-                <Icon aria-hidden="true" strokeWidth={1.5} className={isLive ? 'w-14 h-14 max-h-[13vh]' : 'w-12 h-12 max-h-[12vh] text-[#FF5A36]'} />
+                <Icon aria-hidden="true" strokeWidth={1.5} className={`shrink-0 ${compact ? 'w-10 h-10' : isLive ? 'w-14 h-14 max-h-[13vh]' : 'w-12 h-12 max-h-[12vh]'} ${isLive ? '' : 'text-[#FF5A36]'}`} />
                 <span className="min-w-0">
                   <span className="block font-display text-2xl sm:text-3xl font-semibold leading-tight">{label}</span>
                   <span className={`block text-sm mt-1 truncate ${isLive ? 'text-white/90' : 'text-[#9BA0AB]'}`}>
@@ -185,7 +209,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           })}
         </div>
 
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 sm:gap-4">
+        <div className={`grid grid-cols-3 gap-3 sm:gap-4 ${kids ? '' : 'sm:grid-cols-6'}`}>
           {smallTiles.map(({ id, label, Icon, onClick, on }) => (
             <button
               key={id}
@@ -193,15 +217,19 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               data-tv-card="true"
               data-testid={id === 'cast' ? 'welcome-open-cast-btn' : id === 'watch' ? 'welcome-open-watch-btn' : `home-tile-${id}`}
               onClick={onClick}
-              className={`h-[78px] sm:h-[clamp(54px,14.5vh,84px)] px-2 flex flex-col items-center justify-center gap-1.5 text-sm font-medium ${
+              className={`px-2 flex items-center justify-center text-sm font-medium ${
+                compact ? 'h-[52px] gap-2 flex-col sm:flex-row max-sm:h-[70px]' : 'h-[78px] sm:h-[clamp(54px,14.5vh,84px)] flex-col gap-1.5'
+              } ${
                 on ? 'bg-[#D9381E]/20 text-[#FF5A36]' : 'bg-[#12151B] hover:bg-[#1A1E26] text-[#D8DBE2]'
               }`}
             >
-              <Icon aria-hidden="true" className="w-6 h-6" />
+              <Icon aria-hidden="true" className={`shrink-0 ${compact ? 'w-5 h-5' : 'w-6 h-6'}`} />
               <span className="truncate max-w-full">{label}</span>
             </button>
           ))}
         </div>
+
+        {rows}
 
         <footer className="flex items-center justify-between gap-3">
           <h1 className="text-sm text-[#9BA0AB]">Na ga def !</h1>
@@ -211,7 +239,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
         </footer>
       </div>
 
-      {promoShowcase.enabled && promoShowcase.apps.some((app) => app.enabled && app.url.trim()) && (
+      {!kids && promoShowcase.enabled && promoShowcase.apps.some((app) => app.enabled && app.url.trim()) && (
         <div className="w-full max-w-[1600px] mx-auto px-4 sm:px-[5vw] pb-8">
           <PromoShowcaseSection config={promoShowcase} onOpenPromoEditor={props.onOpenPromoSettings} />
         </div>

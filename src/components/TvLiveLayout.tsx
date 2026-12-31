@@ -39,7 +39,11 @@ interface TvLiveLayoutProps {
   onNextChannel: () => void;
   onVerifyChannel: (channel: SportsChannel) => void;
   onExitReplay: () => void;
-  onSaveReplayProgress: (replayId: string, seconds: number) => void;
+  onSaveReplayProgress: (replayId: string, seconds: number, duration: number) => void;
+  nextEpisode?: ReplayItem | null;
+  onPlayNextEpisode?: () => void;
+  onQuickSelect: (channel: SportsChannel) => void;
+  onNeedGuide: (channels: SportsChannel[]) => void;
   onRefreshXtream?: () => void;
   onOpenWelcome: () => void;
   onEnterAppCatalog: () => void;
@@ -87,6 +91,10 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
   onVerifyChannel,
   onExitReplay,
   onSaveReplayProgress,
+  nextEpisode = null,
+  onPlayNextEpisode,
+  onQuickSelect,
+  onNeedGuide,
   onRefreshXtream,
   onOpenWelcome,
   onEnterAppCatalog,
@@ -595,6 +603,12 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
             onExitReplay={onExitReplay}
             replayProgressSeconds={replayProgressSeconds}
             onSaveReplayProgress={onSaveReplayProgress}
+            nextEpisode={nextEpisode}
+            onPlayNextEpisode={onPlayNextEpisode}
+            quickChannels={channels}
+            epgPrograms={epgPrograms}
+            onQuickSelect={onQuickSelect}
+            onNeedGuide={onNeedGuide}
             tvMode={true}
             compactTv={true}
             watermarkConfig={watermarkConfig}
@@ -639,7 +653,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
           )}
 
           <div className="hidden sm:flex mt-auto items-center justify-between gap-3 text-sm text-[#9BA0AB]">
-            <span className="truncate">OK sur la chaîne en cours : plein écran</span>
+            <span className="truncate">OK : plein écran · Retour : liste</span>
             {!activeReplay && canRefreshXtream && onRefreshXtream && (
               <button
                 type="button"
