@@ -291,7 +291,7 @@ export function selectCatalogChannels(
       }
       return xtreamSourceIds.has(ch.sourceId);
     });
-    return deduplicateChannels(filtered).map((ch, idx) => ({ ...ch, number: idx + 1 }));
+    return filtered.map((ch, idx) => ({ ...ch, number: idx + 1 }));
   }
 
   return deduplicateChannels([...customChannels, ...builtinChannels]).map((ch, idx) => ({

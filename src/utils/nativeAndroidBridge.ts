@@ -1,3 +1,4 @@
+import { resolveCastApiUrl } from './castHelpers';
 import type { BufferPreset, DvrStorageTarget, PreferredAudioLang } from './proSettings';
 import { getPreferredXtreamUserAgent, type XtreamUserAgentPreset } from './xtreamClient';
 import {
@@ -300,7 +301,7 @@ export async function checkForGithubAppUpdate(
     const query = `/api/app-update/check?repo=${encodeURIComponent(safeRepo)}${
       options?.force ? '&force=1' : ''
     }`;
-    const resp = await fetch(query, { signal: AbortSignal.timeout(9000) });
+    const resp = await fetch(resolveCastApiUrl(query), { signal: AbortSignal.timeout(9000) });
     const data = (await resp.json()) as {
       ok?: boolean;
       remote?: RemoteAppUpdateInfo;

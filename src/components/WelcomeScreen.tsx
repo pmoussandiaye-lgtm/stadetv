@@ -134,17 +134,31 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
   return (
     <div className="min-h-screen flex flex-col bg-[#0A0C0F] text-[#F3F2EE]">
       <div className="min-h-screen w-full max-w-[1600px] mx-auto px-4 sm:px-[5vw] py-5 sm:py-[4.5vh] flex flex-col gap-3 sm:gap-4">
-        <header className="flex items-center justify-between gap-4">
+        <header className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4">
           <span className="font-display text-2xl font-bold uppercase tracking-wider inline-flex items-center gap-2.5 whitespace-nowrap">
             <XalamBrandMark className="w-7 h-7 shrink-0" />
             <span>Xalam</span>
             <span className="text-[#FF5A36] -ml-1">Pro</span>
           </span>
-          <h1 className="hidden sm:block text-base text-[#9BA0AB]">Na ga def !</h1>
+          <button
+            type="button"
+            data-testid="home-source-btn"
+            onClick={() => {
+              setErrorMsg('');
+              setAccountsOpen(true);
+            }}
+            className="order-last sm:order-none w-full sm:w-auto h-11 px-4 bg-[#171B22] hover:bg-[#1E232C] text-sm inline-flex items-center justify-center gap-2.5 min-w-0"
+          >
+            <KeyRound className="w-4 h-4 text-[#FF5A36] shrink-0" />
+            <span className="truncate">
+              {active ? `Abonnement : ${active.name}` : xtreamSources.length > 0 ? 'Chaînes gratuites' : 'Ajouter mon abonnement Xtream'}
+            </span>
+            {xtreamSources.length > 0 && <span className="text-[#9BA0AB] shrink-0">Changer</span>}
+          </button>
           <TvClock withDate />
         </header>
 
-        <div className="flex-1 min-h-[260px] sm:min-h-[200px] sm:max-h-[460px] grid grid-cols-2 sm:grid-cols-[1.5fr_1fr_1fr] gap-3 sm:gap-4">
+        <div className="flex-1 min-h-[260px] sm:min-h-[130px] sm:max-h-[460px] grid grid-cols-2 sm:grid-cols-[1.5fr_1fr_1fr] gap-3 sm:gap-4">
           {mainTiles.map(({ id, label, detail, Icon }) => {
             const isLive = id === 'live';
             return (
@@ -159,7 +173,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
                   isLive ? 'col-span-2 sm:col-span-1 bg-[#D9381E] text-white' : 'bg-[#171B22] hover:bg-[#1E232C]'
                 }`}
               >
-                <Icon aria-hidden="true" strokeWidth={1.5} className={isLive ? 'w-14 h-14' : 'w-12 h-12 text-[#FF5A36]'} />
+                <Icon aria-hidden="true" strokeWidth={1.5} className={isLive ? 'w-14 h-14 max-h-[13vh]' : 'w-12 h-12 max-h-[12vh] text-[#FF5A36]'} />
                 <span className="min-w-0">
                   <span className="block font-display text-2xl sm:text-3xl font-semibold leading-tight">{label}</span>
                   <span className={`block text-sm mt-1 truncate ${isLive ? 'text-white/90' : 'text-[#9BA0AB]'}`}>
@@ -179,7 +193,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
               data-tv-card="true"
               data-testid={id === 'cast' ? 'welcome-open-cast-btn' : id === 'watch' ? 'welcome-open-watch-btn' : `home-tile-${id}`}
               onClick={onClick}
-              className={`h-[78px] px-2 flex flex-col items-center justify-center gap-2 text-sm font-medium ${
+              className={`h-[78px] sm:h-[clamp(54px,14.5vh,84px)] px-2 flex flex-col items-center justify-center gap-1.5 text-sm font-medium ${
                 on ? 'bg-[#D9381E]/20 text-[#FF5A36]' : 'bg-[#12151B] hover:bg-[#1A1E26] text-[#D8DBE2]'
               }`}
             >
@@ -189,22 +203,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = (props) => {
           ))}
         </div>
 
-        <footer className="flex flex-wrap items-center justify-between gap-3">
-          <button
-            type="button"
-            data-testid="home-source-btn"
-            onClick={() => {
-              setErrorMsg('');
-              setAccountsOpen(true);
-            }}
-            className="h-11 px-4 bg-[#12151B] hover:bg-[#1A1E26] text-sm inline-flex items-center gap-2.5 max-w-full"
-          >
-            <KeyRound className="w-4 h-4 text-[#FF5A36] shrink-0" />
-            <span className="truncate">
-              {active ? `Abonnement : ${active.name}` : xtreamSources.length > 0 ? 'Chaînes gratuites' : 'Ajouter mon abonnement Xtream'}
-            </span>
-            {xtreamSources.length > 0 && <span className="text-[#9BA0AB] shrink-0">Changer</span>}
-          </button>
+        <footer className="flex items-center justify-between gap-3">
+          <h1 className="text-sm text-[#9BA0AB]">Na ga def !</h1>
           <span className={`text-sm ${expiration && (expiration.state === 'expired' || expiration.state === 'expiring') ? 'text-amber-400' : 'text-[#9BA0AB]'}`}>
             {expiration ? expiration.label : `${plural(channelCount, 'chaîne')} gratuite${channelCount > 1 ? 's' : ''}`}
           </span>

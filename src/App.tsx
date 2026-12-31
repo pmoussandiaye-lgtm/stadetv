@@ -118,6 +118,7 @@ import { WatchTogether } from './components/WatchTogether';
 import { parseWatchRoomId } from './utils/watchTogether';
 import { closeOpenLocalDialog } from './utils/tvLocalDialog';
 import { TvClock } from './components/TvClock';
+import { resolveCastApiUrl } from './utils/castHelpers';
 import { TvSelectPicker } from './components/TvSelectPicker';
 import {
   CastStudioModal,
@@ -159,6 +160,7 @@ const STORAGE_KEYS = {
   XTREAM_VOD_SERIES: 'stadetv_xtream_vod_series_v1',
   BROWSE_MODE: 'stadetv_browse_mode_v1',
   GITHUB_IPTV_ORG: 'stadetv_github_iptv_org_v3',
+  UPDATE_DISMISSED: 'xalam_update_dismissed_v1',
 };
 
 type XtreamCredsMap = Record<string, { serverUrl: string; username: string; password: string }>;
@@ -435,7 +437,7 @@ export default function App() {
   // Auto-sync official GitHub IPTV-Org playlists (Sénégal, Sport, Francophone) and deduplicate
   useEffect(() => {
     let active = true;
-    fetch('/api/iptv-org-bundle')
+    fetch(resolveCastApiUrl('/api/iptv-org-bundle'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { packs?: Array<{ key: string; label: string; content: string }> } | null) => {
         if (!active || !data || !Array.isArray(data.packs)) return;
@@ -696,7 +698,7 @@ export default function App() {
   const fetchLiveScores = useCallback(async () => {
     setScoresLoading(true);
     try {
-      const res = await fetch('/api/live-scores');
+      const res = await fetch(resolveCastApiUrl('/api/live-scores'));
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.matches)) {
@@ -785,7 +787,11 @@ export default function App() {
         .then((res) => {
           if (cancelled) return;
           setAppUpdateResult(res);
-          if (res.status === 'update_available' && res.remote) {
+          if (
+            res.status === 'update_available' &&
+            res.remote &&
+            readStorage<string>(STORAGE_KEYS.UPDATE_DISMISSED, '') !== res.remote.versionName
+          ) {
             setAppUpdateModalOpen(true);
           }
         })
@@ -993,6 +999,12 @@ export default function App() {
     });
   }, []);
 
+  /** "Later" stays later: the same version is not offered again at each start (Settings still offers it). */
+  const dismissAppUpdate = useCallback(() => {
+    if (appUpdateResult?.remote) writeStorage(STORAGE_KEYS.UPDATE_DISMISSED, appUpdateResult.remote.versionName);
+    setAppUpdateModalOpen(false);
+  }, [appUpdateResult]);
+
   const handleBackNavigation = useCallback((): boolean => {
     if (tvKeyboardSession) {
       const prevEl = tvKeyboardSession.target;
@@ -1052,7 +1064,7 @@ export default function App() {
         }, 50);
         return true;
       case 'close_modal':
-        if (appUpdateModalOpen) setAppUpdateModalOpen(false);
+        if (appUpdateModalOpen) dismissAppUpdate();
         if (sourcesModalOpen) setSourcesModalOpen(false);
         if (settingsModalOpen) setSettingsModalOpen(false);
         if (accountModalOpen) setAccountModalOpen(false);
@@ -1079,6 +1091,7 @@ export default function App() {
         return false;
     }
   }, [
+    dismissAppUpdate,
     selectTarget,
     tvKeyboardSession,
     showWelcomeScreen,
@@ -1530,7 +1543,7 @@ export default function App() {
 
     updateStatus('checking');
     try {
-      const res = await fetch('/api/verify-stream', {
+      const res = await fetch(resolveCastApiUrl('/api/verify-stream'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: channel.streamUrl }),
@@ -1539,7 +1552,7 @@ export default function App() {
       if (data.reachable) {
         updateStatus('verified', data.latencyMs);
       } else if (channel.fallbackStreamUrl) {
-        const fbRes = await fetch('/api/verify-stream', {
+        const fbRes = await fetch(resolveCastApiUrl('/api/verify-stream'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: channel.fallbackStreamUrl }),
@@ -2100,7 +2113,7 @@ export default function App() {
     appUpdateModalOpen && appUpdateResult?.status === 'update_available' && appUpdateResult.remote ? (
       <AppUpdateModal
         updateInfo={appUpdateResult}
-        onClose={() => setAppUpdateModalOpen(false)}
+        onClose={dismissAppUpdate}
       />
     ) : null;
 

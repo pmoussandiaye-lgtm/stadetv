@@ -1,3 +1,4 @@
+import { resolveCastApiUrl } from '../utils/castHelpers';
 import React, { useState } from 'react';
 import { Check, Download, FileCode2, Globe, Image as ImageIcon, KeyRound, Link2, Loader2, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import type { PlaylistSource, SportsChannel, TvCategory } from '../types/iptv';
@@ -128,7 +129,7 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({
 
     setBusy(true);
     try {
-      const res = await fetch(`/api/m3u?url=${encodeURIComponent(urlCheck.normalizedUrl)}`);
+      const res = await fetch(resolveCastApiUrl(`/api/m3u?url=${encodeURIComponent(urlCheck.normalizedUrl)}`));
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Échec du téléchargement de la playlist M3U.');
@@ -248,7 +249,7 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({
     clearFeedback();
     setBusy(true);
     try {
-      const res = await fetch(`/api/iptv-org-sports?category=${encodeURIComponent(pack.key)}`);
+      const res = await fetch(resolveCastApiUrl(`/api/iptv-org-sports?category=${encodeURIComponent(pack.key)}`));
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Catalogue IPTV-Org indisponible.');

@@ -160,23 +160,11 @@ export function isRemoteVersionNewer(
   if (remote.versionCode > 0 && installed.versionCode > 0) {
     if (remote.versionCode > installed.versionCode) return true;
     if (remote.versionCode < installed.versionCode) return false;
-    // If equal versionCode (e.g. both 1 on legacy builds), compare semver or build timestamps
+    // If equal versionCode (e.g. both 1 on legacy builds), compare version names
   }
 
-  const semverDiff = compareSemver(remote.versionName, installed.versionName);
-  if (semverDiff > 0) return true;
-  if (semverDiff < 0) return false;
-
-  if (remote.publishedAt && installed.builtAt) {
-    const remoteMs = Date.parse(remote.publishedAt);
-    const localMs = Date.parse(installed.builtAt);
-    if (Number.isFinite(remoteMs) && Number.isFinite(localMs)) {
-      // Require at least 2 minutes newer to avoid same-build clock skew
-      return remoteMs - localMs > 120_000;
-    }
-  }
-
-  return false;
+  // Same version name means same build. Dates are not compared: GitHub always stamps the file minutes after it was built.
+  return compareSemver(remote.versionName, installed.versionName) > 0;
 }
 
 export interface GithubReleaseApiAsset {

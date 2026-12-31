@@ -10,7 +10,7 @@ import {
   parseM3uPlaylist,
   pickBackdropKey,
 } from './m3uParser';
-import { buildXtreamVodStreamUrl, deduplicateChannels } from './iptvFeatures';
+import { buildXtreamVodStreamUrl } from './iptvFeatures';
 import { sanitizeSafeMediaUrl } from './urlSecurity';
 import { decodeBase64OrPlain } from './tvNavigation';
 import { PRO_SETTINGS_STORAGE_KEY } from './proSettings';
@@ -507,7 +507,8 @@ export async function connectXtreamAccount(input: XtreamConnectInput): Promise<X
             };
           }
         );
-  const dedupedChannels = deduplicateChannels(mappedChannels);
+  // A subscription's HD, FHD and 4K versions stay separate: they are the viewer's backup when one drops
+  const dedupedChannels = mappedChannels;
 
   const mappedVodMovies: VodMovieItem[] = (data.vodStreams || []).map(
     (
