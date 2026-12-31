@@ -77,6 +77,7 @@ import { WelcomeScreen, type HomeTarget } from './components/WelcomeScreen';
 import {
   computeTvDpadTransition,
   detectTvDevice,
+  isHandheldDevice,
   isTvSelectKey,
   resolveTvKeyDirection,
   type DpadDirection,
@@ -156,6 +157,7 @@ import {
   saveWatched,
   startWatching,
   topChannels,
+  withoutPresetFavorites,
   type ChannelMinutes,
   type PlayMeta,
   type ViewerProfile,
@@ -242,15 +244,7 @@ const DEFAULT_FOLDERS: FavoriteFolder[] = [
   {
     id: 'default',
     name: 'Mes Favoris',
-    channelIds: [
-      'cbs-golazo-us',
-      'a2i-tv-sn',
-      'gms-tv-sn',
-      'africa24-sport-fr',
-      'france24-fr',
-      'cine-action-pluto-fr',
-      'real-madrid-tv-es',
-    ],
+    channelIds: [],
   },
   {
     id: 'senegal-afrique',
@@ -349,6 +343,9 @@ export default function App() {
   const [section, setSection] = useState<AppSection>('live');
   const returnToVodRef = useRef(false);
   const returnToHomeRef = useRef(false);
+  const returnToFavoritesRef = useRef(false);
+  /** Screen opened from a home tile: Back returns to the home, not to the live channels */
+  const openedFromHomeRef = useRef(false);
   const [vodTab, setVodTab] = useState<'movies' | 'series'>('movies');
   const [sourcesModalOpen, setSourcesModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -389,7 +386,9 @@ export default function App() {
     Record<string, { status: SportsChannel['status']; latencyMs?: number }>
   >({});
   const [favoriteFolders, setFavoriteFolders] = useState<FavoriteFolder[]>(() =>
-    readStorage(profileKey(STORAGE_KEYS.FAVORITE_FOLDERS, profileId), profileId === MAIN_PROFILE_ID ? DEFAULT_FOLDERS : EMPTY_FOLDERS)
+    withoutPresetFavorites(
+      readStorage(profileKey(STORAGE_KEYS.FAVORITE_FOLDERS, profileId), profileId === MAIN_PROFILE_ID ? DEFAULT_FOLDERS : EMPTY_FOLDERS)
+    )
   );
   const [alerts, setAlerts] = useState<MatchAlert[]>(() =>
     readStorage(STORAGE_KEYS.ALERTS, [])
@@ -669,7 +668,7 @@ export default function App() {
             // The online account belongs to the main profile
             if (profileIdRef.current === MAIN_PROFILE_ID) {
               suppressNextCloudWriteRef.current = true;
-              if (remote.favoriteFolders.length > 0) setFavoriteFolders(remote.favoriteFolders);
+              if (remote.favoriteFolders.length > 0) setFavoriteFolders(withoutPresetFavorites(remote.favoriteFolders));
               if (remote.recentChannelIds.length > 0) setRecentChannelIds(remote.recentChannelIds);
               setReplayResume(remote.replayResume);
             } else {
@@ -918,10 +917,14 @@ export default function App() {
   );
 
   const favoriteIds = useMemo(() => {
-    const ids = new Set<string>();
-    favoriteFolders.forEach((f) => f.channelIds.forEach((id) => ids.add(id)));
-    return ids;
+    // The star means "Mes Favoris" only: other lists must not light it up, or it could not be switched off
+    return new Set(favoriteFolders.find((f) => f.id === 'default')?.channelIds || []);
   }, [favoriteFolders]);
+  const favoritesElsewhere = useMemo(() => {
+    if (profile.kids) return 0;
+    const here = new Set(allChannels.map((c) => c.id));
+    return [...mergedFreeCatalogChannels, ...customChannels].filter((c) => favoriteIds.has(c.id) && !here.has(c.id)).length;
+  }, [favoriteIds, allChannels, mergedFreeCatalogChannels, customChannels, profile.kids]);
 
   useEffect(() => {
     if (activeChannel) void requestEpg([activeChannel]);
@@ -967,9 +970,10 @@ export default function App() {
     [parental, sessionUnlocked, requestUnlockFor, activateChannelDirectly]
   );
 
-  /** Picking a channel from a list opens it straight in fullscreen (after the PIN when it is locked). */
+  /** Picking a channel from Favoris, the guide or multi-écran opens it straight in fullscreen (after the PIN when it is locked). */
   const handleOpenChannelFullscreen = useCallback(
     (ch: SportsChannel) => {
+      returnToFavoritesRef.current = false;
       const open = () => {
         activateChannelDirectly(ch);
         window.setTimeout(() => window.dispatchEvent(new Event('xalam:enter-fullscreen')), 250);
@@ -1043,6 +1047,7 @@ export default function App() {
 
   const handleNavigateSection = useCallback(
     (next: AppSection) => {
+      openedFromHomeRef.current = false;
       if (next === 'vod' && isScopeParentallyLocked('VOD', parental, sessionUnlocked)) {
         requestUnlockFor('Catalogue VOD (Films & Séries)', () => setSection('vod'));
         return;
@@ -1195,6 +1200,11 @@ export default function App() {
         if (document.fullscreenElement) {
           document.exitFullscreen().catch(() => {});
         }
+        if (!activeReplay && returnToFavoritesRef.current) {
+          returnToFavoritesRef.current = false;
+          setSection('favorites');
+          return true;
+        }
         window.setTimeout(() => {
           document.querySelector<HTMLElement>('[data-tv-zone="channels"][data-tv-active="true"]')?.focus();
         }, 50);
@@ -1220,6 +1230,8 @@ export default function App() {
         return true;
       case 'go_live':
         setSection('live');
+        if (openedFromHomeRef.current) setShowWelcomeScreen(true);
+        openedFromHomeRef.current = false;
         return true;
       case 'open_welcome':
         setShowWelcomeScreen(true);
@@ -1729,7 +1741,7 @@ export default function App() {
           ...folder,
           channelIds: exists
             ? folder.channelIds.filter((id) => id !== channelId)
-            : [channelId, ...folder.channelIds],
+            : [...folder.channelIds, channelId],
         };
       })
     );
@@ -1761,17 +1773,13 @@ export default function App() {
     );
   };
 
-  const handleMoveChannelInFolder = (folderId: string, channelId: string, dir: 'up' | 'down') => {
+  const handleMoveChannelInFolder = (folderId: string, channelId: string, beforeId: string) => {
     setFavoriteFolders((prev) =>
       prev.map((f) => {
-        if (f.id !== folderId) return f;
-        const idx = f.channelIds.indexOf(channelId);
-        if (idx < 0) return f;
-        const target = dir === 'up' ? idx - 1 : idx + 1;
-        if (target < 0 || target >= f.channelIds.length) return f;
-        const next = [...f.channelIds];
-        [next[idx], next[target]] = [next[target], next[idx]];
-        return { ...f, channelIds: next };
+        if (f.id !== folderId || !f.channelIds.includes(channelId)) return f;
+        const rest = f.channelIds.filter((id) => id !== channelId);
+        const at = rest.indexOf(beforeId);
+        return at < 0 ? f : { ...f, channelIds: [...rest.slice(0, at), channelId, ...rest.slice(at)] };
       })
     );
   };
@@ -1872,6 +1880,7 @@ export default function App() {
     if (target === 'movies' || target === 'series') setVodTab(target);
     setSection('live');
     if (target !== 'live') handleNavigateSection(target === 'movies' || target === 'series' ? 'vod' : target);
+    openedFromHomeRef.current = target !== 'live';
     setShowWelcomeScreen(false);
   };
 
@@ -2137,7 +2146,7 @@ export default function App() {
     const isMain = next.id === MAIN_PROFILE_ID;
     const recents = read<string[]>(STORAGE_KEYS.RECENT_CHANNELS, isMain ? [DEFAULT_CHANNEL_ID, 'a2i-tv-sn'] : []);
     setProfileId(next.id);
-    setFavoriteFolders(read(STORAGE_KEYS.FAVORITE_FOLDERS, isMain ? DEFAULT_FOLDERS : EMPTY_FOLDERS));
+    setFavoriteFolders(withoutPresetFavorites(read(STORAGE_KEYS.FAVORITE_FOLDERS, isMain ? DEFAULT_FOLDERS : EMPTY_FOLDERS)));
     setRecentChannelIds(recents);
     setReplayResume(read(STORAGE_KEYS.REPLAY_RESUME, {}));
     setWatched(read(STORAGE_KEYS.WATCHED, []));
@@ -2233,7 +2242,7 @@ export default function App() {
     if (payload.promoShowcase) setPromoShowcase(payload.promoShowcase);
     if (payload.parental) setParental(payload.parental);
     if (payload.favoriteFolders && payload.favoriteFolders.length > 0) {
-      setFavoriteFolders(payload.favoriteFolders);
+      setFavoriteFolders(withoutPresetFavorites(payload.favoriteFolders));
     }
     if (payload.customChannels) {
       setCustomChannels(payload.customChannels);
@@ -2310,11 +2319,7 @@ export default function App() {
   const handleOpenCastFromPlayer = useCallback(
     (currentTime: number) => {
       setCastCurrentTimeSnapshot(currentTime);
-      const isTvBrowser =
-        typeof navigator !== 'undefined' && detectTvDevice(navigator.userAgent);
-      setCastModalInitialTab(
-        cast.role === 'phone' ? 'phone' : isTvBrowser ? 'tv' : 'phone'
-      );
+      setCastModalInitialTab(cast.role !== 'phone' && detectTvDevice(navigator.userAgent) ? 'tv' : 'phone');
       setCastModalOpen(true);
     },
     [cast.role]
@@ -2398,7 +2403,7 @@ export default function App() {
       initialJoinCode={castInitialJoinCode}
       initialSharedUrl={castInitialSharedUrl}
       initialSharedTitle={castInitialSharedTitle}
-      currentWatching={currentWatchingForCast}
+      currentWatching={showWelcomeScreen ? null : currentWatchingForCast}
       onClose={() => setCastModalOpen(false)}
     />
   ) : null;
@@ -2475,7 +2480,7 @@ export default function App() {
               setSettingsModalOpen(true);
             }}
             onOpenCast={() => {
-              setCastModalInitialTab(cast.role === 'phone' ? 'phone' : 'tv');
+              setCastModalInitialTab(cast.role === 'phone' || isHandheldDevice() ? 'phone' : 'tv');
               setCastModalOpen(true);
             }}
             onOpenWatch={openWatchTogether}
@@ -2740,7 +2745,10 @@ export default function App() {
               setLiveSearchQuery('');
               setSelectedGroup(group);
             }}
-            onSelectChannel={handleOpenChannelFullscreen}
+            onSelectChannel={(ch) => {
+              returnToFavoritesRef.current = false;
+              handleSelectChannel(ch);
+            }}
             onToggleFavorite={handleToggleFavorite}
             onPrevChannel={() => zapChannel(-1)}
             onNextChannel={() => zapChannel(1)}
@@ -2843,12 +2851,18 @@ export default function App() {
           <FavoritesView
             channels={allChannels}
             folders={favoriteFolders}
+            epgPrograms={epgPrograms}
+            elsewhereCount={favoritesElsewhere}
+            onNeedGuide={requestEpg}
             onCreateFolder={handleCreateFolder}
             onDeleteFolder={handleDeleteFolder}
             onAddChannelToFolder={handleAddChannelToFolder}
             onRemoveChannelFromFolder={handleRemoveChannelFromFolder}
             onMoveChannelInFolder={handleMoveChannelInFolder}
-            onWatchChannel={handleOpenChannelFullscreen}
+            onWatchChannel={(ch) => {
+              handleOpenChannelFullscreen(ch);
+              returnToFavoritesRef.current = true;
+            }}
           />
         )}
 

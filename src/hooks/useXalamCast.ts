@@ -35,6 +35,7 @@ export interface TvPlaybackReport {
   volume: number;
   isMuted: boolean;
   stopped?: boolean;
+  error?: boolean;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -64,7 +65,8 @@ export interface UseXalamCastReturn {
   lastCommand: CastRemoteCommandEvent | null;
   incomingRemoteStream: MediaStream | null;
   webrtcStatus: 'idle' | 'connecting' | 'connected' | 'failed';
-  uploadProgress: number | null;
+  /** The TV could not read the last video */
+  tvPlaybackError: boolean;
   startTvReceiver: (customTvName?: string) => void;
   stopTvReceiver: () => void;
   connectToTv: (code: string, phoneName?: string) => void;
@@ -74,12 +76,10 @@ export interface UseXalamCastReturn {
     opts?: { title?: string; subtitle?: string; poster?: string; currentTime?: number }
   ) => { ok: boolean; error?: string };
   castDirectMedia: (payload: CastMediaPayload) => boolean;
-  castLocalVideoFile: (
-    file: File,
-    transport: 'webrtc' | 'upload',
-    videoEl?: HTMLVideoElement | null
-  ) => Promise<{ ok: boolean; error?: string }>;
-  stopLocalWebRtcShare: () => void;
+  /** Sends a video of this phone, whatever its size: the TV reads it from here piece by piece */
+  castPhoneFile: (file: File) => boolean;
+  /** Fallback for formats the TV cannot read: films what the phone itself plays */
+  castLiveCapture: (file: File, videoEl: HTMLVideoElement) => Promise<boolean>;
   sendRemoteCommand: (command: CastRemoteCommandType, value?: number | boolean) => void;
   reportTvState: (state: TvPlaybackReport) => void;
   clearError: () => void;
@@ -98,7 +98,8 @@ export function useXalamCast(): UseXalamCastReturn {
   const [lastCommand, setLastCommand] = useState<CastRemoteCommandEvent | null>(null);
   const [incomingRemoteStream, setIncomingRemoteStream] = useState<MediaStream | null>(null);
   const [webrtcStatus, setWebrtcStatus] = useState<'idle' | 'connecting' | 'connected' | 'failed'>('idle');
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [tvPlaybackError, setTvPlaybackError] = useState(false);
+  const sharedFileRef = useRef<{ file: File; streamId: string; key: string } | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const desiredRoleRef = useRef<CastRole>('idle');
@@ -347,6 +348,23 @@ export function useXalamCast(): UseXalamCastReturn {
           setActiveMedia((msg.activeMedia as CastMediaPayload | null) || null);
           setConnectionStatus('connected');
           setErrorMessage('');
+          // Back after a network cut: the TV goes on reading the same video
+          if (sharedFileRef.current?.streamId) {
+            safeSend(ws, { type: 'stream:resume', streamId: sharedFileRef.current.streamId, key: sharedFileRef.current.key });
+          }
+          return;
+        }
+
+        if (type === 'stream:ready' && sharedFileRef.current) {
+          sharedFileRef.current.streamId = String(msg.streamId || '');
+          sharedFileRef.current.key = String(msg.key || '');
+          return;
+        }
+
+        if (type === 'stream:piece') {
+          const shared = sharedFileRef.current;
+          if (!shared || (shared.streamId && shared.streamId !== msg.streamId)) return;
+          void sendFilePiece(shared.file, String(msg.streamId), String(msg.reqId), Number(msg.start), Number(msg.end), () => castClientIdRef.current);
           return;
         }
 
@@ -379,7 +397,9 @@ export function useXalamCast(): UseXalamCastReturn {
         if (type === 'cast:media_updated') {
           const media = (msg.media as CastMediaPayload | null) || null;
           setActiveMedia(media);
+          setTvPlaybackError(false);
           if (!media) {
+            sharedFileRef.current = null;
             cleanupPeerConnection();
           }
           return;
@@ -404,6 +424,7 @@ export function useXalamCast(): UseXalamCastReturn {
         }
 
         if (type === 'tv:state') {
+          if ((msg.state as TvPlaybackReport | undefined)?.error) setTvPlaybackError(true);
           if (msg.activeMedia !== undefined) {
             setActiveMedia((msg.activeMedia as CastMediaPayload | null) || null);
           }
@@ -499,7 +520,8 @@ export function useXalamCast(): UseXalamCastReturn {
     setPhoneCount(0);
     setActiveMedia(null);
     setErrorMessage('');
-    setUploadProgress(null);
+    setTvPlaybackError(false);
+    sharedFileRef.current = null;
   }, [cleanupPeerConnection, closeSocketOnly]);
 
   const castMediaUrl = useCallback(
@@ -562,170 +584,95 @@ export function useXalamCast(): UseXalamCastReturn {
     [cleanupPeerConnection, connectionStatus, sendWsMessage]
   );
 
-  const stopLocalWebRtcShare = useCallback(() => {
-    sendWsMessage({ type: 'webrtc:signal', signal: { kind: 'bye' } });
-    cleanupPeerConnection();
-  }, [cleanupPeerConnection, sendWsMessage]);
+  const castPhoneFile = useCallback(
+    (file: File): boolean => {
+      cleanupPeerConnection();
+      setTvPlaybackError(false);
+      sharedFileRef.current = { file, streamId: '', key: '' };
+      const sent =
+        desiredRoleRef.current === 'phone' &&
+        sendWsMessage({ type: 'stream:offer', size: file.size, contentType: file.type, title: fileTitle(file) });
+      setErrorMessage(sent ? '' : 'Connexion interrompue avec la TV. Patientez un instant, puis renvoyez la vidéo.');
+      return sent;
+    },
+    [cleanupPeerConnection, sendWsMessage]
+  );
 
-  const castLocalVideoFile = useCallback(
-    async (
-      file: File,
-      transport: 'webrtc' | 'upload',
-      videoEl?: HTMLVideoElement | null
-    ): Promise<{ ok: boolean; error?: string }> => {
-      if (desiredRoleRef.current !== 'phone' || connectionStatus !== 'connected' || !roomCode) {
-        const err = 'Connectez d’abord votre téléphone à la TV avant d’envoyer une vidéo.';
-        setErrorMessage(err);
-        return { ok: false, error: err };
-      }
-
-      const cleanTitle = file.name.replace(/\.[^.]{2,5}$/, '') || 'Vidéo du téléphone';
-
-      if (transport === 'webrtc') {
-        if (!videoEl || !canCaptureVideoStream(videoEl)) {
-          return castLocalVideoFile(file, 'upload', null);
-        }
-
-        cleanupPeerConnection();
-        setWebrtcStatus('connecting');
-        setErrorMessage('');
-
-        try {
-          await videoEl.play().catch(() => {});
-          const capturable = videoEl as HTMLVideoElement & {
-            captureStream?: () => MediaStream;
-            mozCaptureStream?: () => MediaStream;
-          };
-          const stream =
-            typeof capturable.captureStream === 'function'
-              ? capturable.captureStream()
-              : capturable.mozCaptureStream?.();
-
-          if (!stream || stream.getTracks().length === 0) {
-            throw new Error('Impossible de capturer le flux vidéo local. Essayez le mode Compatibilité.');
-          }
-
-          sendWsMessage({
-            type: 'cast:load',
-            media: {
-              mode: 'webrtc',
-              mediaKind: 'webrtc',
-              title: cleanTitle,
-              subtitle: `Direct Wi-Fi P2P · ${(file.size / (1024 * 1024)).toFixed(1)} Mo`,
-              currentTime: videoEl.currentTime || 0,
-              duration: Number.isFinite(videoEl.duration) ? videoEl.duration : 0,
-            },
-          });
-
-          const pc = new RTCPeerConnection(RTC_CONFIG);
-          pcRef.current = pc;
-
-          for (const track of stream.getTracks()) {
-            pc.addTrack(track, stream);
-          }
-
-          pc.onicecandidate = (event) => {
-            if (event.candidate) {
-              sendWsMessage({
-                type: 'webrtc:signal',
-                signal: { kind: 'ice', candidate: event.candidate.toJSON() },
-              });
-            }
-          };
-
-          pc.onconnectionstatechange = () => {
-            if (pc.connectionState === 'connected') setWebrtcStatus('connected');
-            else if (pc.connectionState === 'failed') setWebrtcStatus('failed');
-          };
-
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          sendWsMessage({
-            type: 'webrtc:signal',
-            signal: { kind: 'offer', sdp: pc.localDescription },
-          });
-
-          return { ok: true };
-        } catch (err) {
-          cleanupPeerConnection();
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'Impossible de démarrer le flux Wi-Fi P2P.';
-          setErrorMessage(msg);
-          return { ok: false, error: msg };
-        }
-      }
-
-      if (file.size > 30 * 1024 * 1024) {
-        const msg =
-          'Ce fichier dépasse 30 Mo. Utilisez le mode Direct Wi-Fi P2P (taille illimitée) depuis Chrome/Android.';
-        setErrorMessage(msg);
-        return { ok: false, error: msg };
-      }
+  const castLiveCapture = useCallback(
+    async (file: File, videoEl: HTMLVideoElement): Promise<boolean> => {
+      if (!canCaptureVideoStream(videoEl)) return false;
 
       cleanupPeerConnection();
+      setWebrtcStatus('connecting');
       setErrorMessage('');
-      setUploadProgress(1);
 
       try {
-        const uploadRes = await new Promise<{ streamUrl: string; filename: string }>((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open('POST', resolveCastApiUrl(`/api/cast/rooms/${encodeURIComponent(roomCode)}/upload`), true);
-          xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
-          xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
-          xhr.setRequestHeader('X-Cast-Client', castClientIdRef.current);
+        await videoEl.play().catch(() => {});
+        const capturable = videoEl as HTMLVideoElement & {
+          captureStream?: () => MediaStream;
+          mozCaptureStream?: () => MediaStream;
+        };
+        const stream =
+          typeof capturable.captureStream === 'function'
+            ? capturable.captureStream()
+            : capturable.mozCaptureStream?.();
 
-          xhr.upload.onprogress = (ev) => {
-            if (ev.lengthComputable && ev.total > 0) {
-              setUploadProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
-            }
-          };
+        if (!stream || stream.getTracks().length === 0) {
+          throw new Error('Ce téléphone ne permet pas la diffusion en direct.');
+        }
 
-          xhr.onload = () => {
-            try {
-              const data = JSON.parse(xhr.responseText || '{}') as {
-                streamUrl?: string;
-                filename?: string;
-                error?: string;
-              };
-              if (xhr.status >= 200 && xhr.status < 300 && data.streamUrl) {
-                resolve({ streamUrl: data.streamUrl, filename: data.filename || file.name });
-              } else {
-                reject(new Error(data.error || `Échec d’envoi (HTTP ${xhr.status}).`));
-              }
-            } catch {
-              reject(new Error('Réponse invalide du serveur Xalam Cast.'));
-            }
-          };
-
-          xhr.onerror = () => reject(new Error('Erreur réseau pendant le transfert vers la TV.'));
-          xhr.send(file);
-        });
-
-        setUploadProgress(100);
         sendWsMessage({
           type: 'cast:load',
           media: {
-            mode: 'upload',
-            url: uploadRes.streamUrl,
-            mediaKind: 'video',
-            title: cleanTitle,
-            subtitle: `Vidéo du téléphone · ${(file.size / (1024 * 1024)).toFixed(1)} Mo`,
-            currentTime: 0,
-            duration: 0,
+            mode: 'webrtc',
+            mediaKind: 'webrtc',
+            title: fileTitle(file),
+            subtitle: 'Vidéo du téléphone, en direct',
+            currentTime: videoEl.currentTime || 0,
+            duration: Number.isFinite(videoEl.duration) ? videoEl.duration : 0,
           },
         });
-        window.setTimeout(() => setUploadProgress(null), 1200);
-        return { ok: true };
+
+        const pc = new RTCPeerConnection(RTC_CONFIG);
+        pcRef.current = pc;
+
+        for (const track of stream.getTracks()) {
+          pc.addTrack(track, stream);
+        }
+
+        pc.onicecandidate = (event) => {
+          if (event.candidate) {
+            sendWsMessage({
+              type: 'webrtc:signal',
+              signal: { kind: 'ice', candidate: event.candidate.toJSON() },
+            });
+          }
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'connected') setWebrtcStatus('connected');
+          else if (pc.connectionState === 'failed') setWebrtcStatus('failed');
+        };
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendWsMessage({
+          type: 'webrtc:signal',
+          signal: { kind: 'offer', sdp: pc.localDescription },
+        });
+
+        return true;
       } catch (err) {
-        setUploadProgress(null);
-        const msg = err instanceof Error ? err.message : 'Transfert vers la TV impossible.';
+        cleanupPeerConnection();
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'La diffusion en direct n’a pas démarré.';
         setErrorMessage(msg);
-        return { ok: false, error: msg };
+        return false;
       }
     },
-    [cleanupPeerConnection, connectionStatus, roomCode, sendWsMessage]
+    [cleanupPeerConnection, sendWsMessage]
   );
 
   const sendRemoteCommand = useCallback(
@@ -767,19 +714,38 @@ export function useXalamCast(): UseXalamCastReturn {
     lastCommand,
     incomingRemoteStream,
     webrtcStatus,
-    uploadProgress,
+    tvPlaybackError,
     startTvReceiver,
     stopTvReceiver,
     connectToTv,
     disconnectFromTv,
     castMediaUrl,
     castDirectMedia,
-    castLocalVideoFile,
-    stopLocalWebRtcShare,
+    castPhoneFile,
+    castLiveCapture,
     sendRemoteCommand,
     reportTvState,
     clearError,
   };
+}
+
+const fileTitle = (file: File): string => file.name.replace(/\.[^.]{2,5}$/, '') || 'Vidéo du téléphone';
+
+async function sendFilePiece(file: File, streamId: string, reqId: string, start: number, end: number, clientId: () => string): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const res = await fetch(resolveCastApiUrl(`/api/cast/stream/${streamId}/${reqId}`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Cast-Client': clientId() },
+        body: file.slice(start, end),
+      });
+      // 410: the TV moved elsewhere in the video and no longer needs this piece
+      if (res.ok || res.status === 410) return;
+    } catch {
+      // Weak network: try again below
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)));
+  }
 }
 
 function safeSend(ws: WebSocket, payload: Record<string, unknown>): void {

@@ -1800,13 +1800,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       onClick={() => onToggleFavorite(channel.id)}
                       aria-pressed={isFavorite}
                       aria-label={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-                      className={`w-9 h-9 ${dense ? 'hidden sm:inline-flex' : 'inline-flex'} items-center justify-center shrink-0 transition-colors ${
+                      className={`h-9 ${dense ? 'w-9 hidden sm:inline-flex' : 'px-2.5 inline-flex gap-1.5 text-xs font-medium'} items-center justify-center shrink-0 transition-colors ${
                         isFavorite
                           ? 'bg-amber-500/25 text-amber-300'
                           : 'bg-white/10 hover:bg-white/20 text-white'
                       }`}
                     >
                       <Star className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
+                      {!dense && <span className="hidden sm:inline">{isFavorite ? 'Favori' : 'Favoris +'}</span>}
                     </button>
                   )}
 

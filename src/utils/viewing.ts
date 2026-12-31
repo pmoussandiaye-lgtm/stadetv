@@ -28,6 +28,14 @@ export const MAIN_PROFILE_ID = 'main';
 export const MAX_PROFILES = 6;
 export const DEFAULT_PROFILES: ViewerProfile[] = [{ id: MAIN_PROFILE_ID, name: 'Principal', kids: false }];
 export const EMPTY_FOLDERS: FavoriteFolder[] = [{ id: 'default', name: 'Mes Favoris', channelIds: [] }];
+/** Channels the app used to put in "Mes Favoris" by itself: favourites are only what the viewer starred. */
+const OLD_PRESET = ['cbs-golazo-us', 'a2i-tv-sn', 'gms-tv-sn', 'africa24-sport-fr', 'france24-fr', 'cine-action-pluto-fr', 'real-madrid-tv-es'];
+export const withoutPresetFavorites = (folders: FavoriteFolder[]): FavoriteFolder[] =>
+  folders.map((f) =>
+    f.id === 'default' && OLD_PRESET.every((id) => f.channelIds.includes(id))
+      ? { ...f, channelIds: f.channelIds.filter((id) => !OLD_PRESET.includes(id)) }
+      : f
+  );
 const MAX_WATCHED = 12;
 const MAX_NEXT_SAVED = 20;
 

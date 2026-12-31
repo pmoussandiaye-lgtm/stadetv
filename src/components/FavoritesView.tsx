@@ -1,21 +1,37 @@
-import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, FolderPlus, Play, Star, Trash2 } from 'lucide-react';
-import type { FavoriteFolder, SportsChannel } from '../types/iptv';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, ListPlus, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
+import type { EpgProgram, FavoriteFolder, SportsChannel } from '../types/iptv';
+import { getCurrentProgramForChannel } from '../utils/epgEngine';
+import { useTvLocalDialog } from '../utils/tvLocalDialog';
+import { ChannelLogo } from './ChannelLogo';
+import { QuickChannelList } from './QuickChannelList';
 
 interface FavoritesViewProps {
   channels: SportsChannel[];
   folders: FavoriteFolder[];
+  epgPrograms: EpgProgram[];
+  /** Favourites kept in another source (free channels or another subscription) */
+  elsewhereCount: number;
+  onNeedGuide: (channels: SportsChannel[]) => void;
   onCreateFolder: (name: string) => void;
   onDeleteFolder: (folderId: string) => void;
   onAddChannelToFolder: (folderId: string, channelId: string) => void;
   onRemoveChannelFromFolder: (folderId: string, channelId: string) => void;
-  onMoveChannelInFolder: (folderId: string, channelId: string, direction: 'up' | 'down') => void;
+  onMoveChannelInFolder: (folderId: string, channelId: string, beforeId: string) => void;
   onWatchChannel: (channel: SportsChannel) => void;
 }
 
+/** Where the viewer was, so Back from a channel returns to the same card. */
+let last = { folderId: 'default', channelId: '' };
+const action = 'h-11 px-4 text-sm font-semibold inline-flex items-center gap-2 bg-[#171B22] hover:bg-[#1E232C] text-[#F3F2EE]';
+
+/** Favourites first: OK plays a channel. Sorting and extra lists stay behind "Modifier". */
 export const FavoritesView: React.FC<FavoritesViewProps> = ({
   channels,
   folders,
+  epgPrograms,
+  elsewhereCount,
+  onNeedGuide,
   onCreateFolder,
   onDeleteFolder,
   onAddChannelToFolder,
@@ -23,237 +39,226 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
   onMoveChannelInFolder,
   onWatchChannel,
 }) => {
-  const [activeFolderId, setActiveFolderId] = useState<string>(folders[0]?.id || 'default');
-  const [newFolderName, setNewFolderName] = useState('');
-  const [folderError, setFolderError] = useState('');
-  const [channelToAdd, setChannelToAdd] = useState('');
+  const [folderId, setFolderId] = useState(last.folderId);
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [newName, setNewName] = useState('');
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
-  const activeFolder = folders.find((f) => f.id === activeFolderId) || folders[0];
-  const channelMap = new Map(channels.map((c) => [c.id, c]));
-  const folderChannels = (activeFolder?.channelIds || [])
-    .map((id) => channelMap.get(id))
-    .filter((c): c is SportsChannel => Boolean(c));
+  const byId = new Map(channels.map((c) => [c.id, c]));
+  const available = (f: FavoriteFolder) => f.channelIds.map((id) => byId.get(id)).filter((c): c is SportsChannel => Boolean(c));
+  // A list with nothing to watch in the current source only shows up while editing
+  const tabs = folders.filter((f) => f.id === 'default' || f.id === folderId || editing || available(f).length > 0);
+  const folder = folders.find((f) => f.id === folderId) || folders[0];
+  const shown = folder ? available(folder) : [];
+  const selected = shown.find((c) => c.id === selectedId) || null;
+  const position = selected ? shown.indexOf(selected) : -1;
+  const shownKey = shown.map((c) => c.id).join();
 
-  const availableToAdd = channels.filter((c) => !activeFolder?.channelIds.includes(c.id));
+  useTvLocalDialog(adding, () => setAdding(false));
+  useTvLocalDialog(selected !== null, () => setSelectedId(null));
 
-  const handleCreate = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newFolderName.trim();
-    if (!trimmed) {
-      setFolderError('Veuillez saisir un nom pour la liste de favoris.');
-      return;
-    }
-    setFolderError('');
-    onCreateFolder(trimmed);
-    setNewFolderName('');
-  };
+  useEffect(() => {
+    onNeedGuide(shown.slice(0, 48));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey, onNeedGuide]);
 
-  const handleAddSelected = () => {
-    if (!activeFolder || !channelToAdd) return;
-    onAddChannelToFolder(activeFolder.id, channelToAdd);
-    setChannelToAdd('');
-  };
+  // The remote needs a starting point on arrival and each time a dialog closes
+  const dialogOpen = adding || selected !== null;
+  useEffect(() => {
+    if (dialogOpen) return;
+    const id = window.setTimeout(() => {
+      if (rootRef.current?.contains(document.activeElement)) return;
+      const root = rootRef.current;
+      (root?.querySelector<HTMLElement>('[data-fav-last="true"]') || root?.querySelector<HTMLElement>('[data-tv-card]') || root?.querySelector<HTMLElement>('[data-fav-add]'))?.focus();
+    }, 60);
+    return () => window.clearTimeout(id);
+  }, [dialogOpen]);
+
+  if (!folder) return null;
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-semibold uppercase tracking-wide text-[#121316] dark:text-[#F3F2EE]">
-          Listes &amp; Favoris Personnalisables
-        </h1>
-        <p className="text-xs sm:text-sm text-[#5C5F66] dark:text-[#8E929B] mt-1">
-          Classez vos chaînes Sport, Actualités, Cinéma ou Documentaires dans vos propres bouquets et personnalisez leur ordre.
-        </p>
+    <div ref={rootRef} className="space-y-4 text-[#F3F2EE]">
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="font-display text-2xl font-semibold mr-auto">Favoris</h1>
+        <button type="button" data-fav-add onClick={() => setAdding(true)} className={action}>
+          <Plus className="w-4 h-4 text-[#FF5A36]" /> Ajouter des chaînes
+        </button>
+        {(shown.length > 0 || folders.length > 1 || editing) && (
+          <button type="button" aria-pressed={editing} onClick={() => setEditing((v) => !v)} className={`${action} ${editing ? '!bg-[#F3F2EE] !text-[#08090B]' : ''}`}>
+            {editing ? <Check className="w-4 h-4" /> : <Pencil className="w-4 h-4" />} {editing ? 'Terminé' : 'Modifier'}
+          </button>
+        )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-5 items-start">
-        {/* Custom Lists Sidebar */}
-        <div className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316]">
-          <div className="px-4 py-3 border-b border-[#DDDCD5] dark:border-[#22252A] bg-[#F8F7F4] dark:bg-[#0B0C0E]">
-            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-[#121316] dark:text-[#F3F2EE]">
-              Mes Bouquets ({folders.length})
-            </h2>
-          </div>
+      {tabs.length > 1 && (
+        <div role="tablist" aria-label="Listes" data-tv-row className="flex gap-2 overflow-x-auto thin-scrollbar p-1 -m-1">
+          {tabs.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              role="tab"
+              aria-selected={f.id === folder.id}
+              onClick={() => setFolderId(f.id)}
+              className={`h-11 px-4 shrink-0 text-sm font-medium ${f.id === folder.id ? 'bg-[#D9381E] text-white' : 'bg-[#12151B] text-[#C8CBD2] hover:bg-[#1A1E26]'}`}
+            >
+              {f.name} <span className="ml-1 opacity-80">{available(f).length}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
-          <div className="divide-y divide-[#ECEAE3] dark:divide-[#1D2026]">
-            {folders.map((folder) => {
-              const selected = activeFolder?.id === folder.id;
-              return (
-                <div key={folder.id} className="flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => setActiveFolderId(folder.id)}
-                    className={`flex-1 flex items-center justify-between px-4 py-3 min-h-[44px] text-xs font-semibold transition-colors text-left ${
-                      selected
-                        ? 'bg-[#121316] dark:bg-[#F3F2EE] text-white dark:text-[#08090B]'
-                        : 'text-[#121316] dark:text-[#E5E7EB] hover:bg-[#F8F7F4] dark:hover:bg-[#181B20]'
-                    }`}
-                  >
-                    <span className="truncate">{folder.name}</span>
-                    <span className="font-mono-num text-[11px] opacity-75">{folder.channelIds.length}</span>
-                  </button>
-                  {folder.id !== 'default' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDeleteFolder(folder.id);
-                        if (activeFolderId === folder.id) {
-                          setActiveFolderId('default');
-                        }
-                      }}
-                      aria-label={`Supprimer la liste ${folder.name}`}
-                      className="min-w-[40px] min-h-[44px] flex items-center justify-center border-l border-[#ECEAE3] dark:border-[#1D2026] text-[#7E828C] hover:text-[#D9381E]"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+      {editing && <p className="text-sm text-[#C8CBD2]">Choisissez une chaîne pour la déplacer, la ranger dans une liste ou la retirer.</p>}
 
-          <form onSubmit={handleCreate} className="p-4 border-t border-[#DDDCD5] dark:border-[#22252A] space-y-2 bg-[#F8F7F4] dark:bg-[#0B0C0E]">
-            <label htmlFor="new-fav-folder" className="block text-[11px] font-semibold uppercase tracking-wider text-[#5C5F66] dark:text-[#8E929B]">
-              Nouveau bouquet favori
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="new-fav-folder"
-                type="text"
-                value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
-                placeholder="Ex. Soirée Cinéma"
-                className="flex-1 min-w-0 h-9 px-3 text-xs border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#111316] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E]"
-              />
+      {shown.length === 0 ? (
+        <div className="py-12 text-center space-y-3">
+          <Star aria-hidden="true" className="w-10 h-10 mx-auto text-[#FF5A36]" />
+          <p className="text-lg font-semibold">{folder.id === 'default' ? 'Pas encore de favoris' : 'Cette liste est vide'}</p>
+          <p className="text-sm text-[#C8CBD2] max-w-md mx-auto">
+            Choisissez « Ajouter des chaînes ». Vous pouvez aussi appuyer sur OK pendant une chaîne, puis sur l’étoile.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(165px,1fr))] gap-3">
+          {shown.map((ch) => {
+            const prog = getCurrentProgramForChannel(epgPrograms, ch.id);
+            return (
               <button
-                type="submit"
-                aria-label="Créer la liste de favoris"
-                className="px-3 h-9 bg-[#121316] dark:bg-[#F3F2EE] hover:bg-[#2A2D34] dark:hover:bg-[#E2E0D8] text-white dark:text-[#08090B] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                key={ch.id}
+                type="button"
+                data-tv-card="true"
+                data-testid="favorite-card"
+                data-fav-last={last.channelId === ch.id ? 'true' : undefined}
+                onClick={() => {
+                  if (editing) return setSelectedId(ch.id);
+                  last = { folderId: folder.id, channelId: ch.id };
+                  onWatchChannel(ch);
+                }}
+                className="h-[124px] text-left bg-[#12151B] hover:bg-[#1A1E26] flex flex-col overflow-hidden"
               >
-                <FolderPlus className="w-3.5 h-3.5" />
-                Créer
+                <span className="relative flex-1 min-h-0 w-full flex items-center justify-center p-3 bg-[#1A1E26]">
+                  <ChannelLogo channel={ch} className="w-full h-full text-2xl" />
+                  {editing && <Pencil aria-hidden="true" className="absolute top-2 right-2 w-4 h-4 text-[#C8CBD2]" />}
+                </span>
+                <span className="block w-full px-3 py-2">
+                  <span className="block text-sm font-medium truncate">{ch.name}</span>
+                  <span className="block text-xs text-[#9BA0AB] truncate">{prog ? prog.title : ch.category}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {folder.id === 'default' && elsewhereCount > 0 && (
+        <p className="text-sm text-[#9BA0AB]">
+          {elsewhereCount > 1 ? `${elsewhereCount} autres favoris sont` : '1 autre favori est'} dans une autre source. Changez de source depuis l’accueil pour {elsewhereCount > 1 ? 'les' : 'le'} voir.
+        </p>
+      )}
+
+      {editing && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newName.trim()) return;
+            onCreateFolder(newName.trim());
+            setNewName('');
+          }}
+          className="flex flex-wrap gap-3 pt-2"
+        >
+          <input
+            aria-label="Nom de la nouvelle liste"
+            placeholder="Nouvelle liste, ex. Sport du samedi"
+            maxLength={30}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            className="h-11 w-[280px] max-w-full px-3 text-sm border border-[#2A2D34] bg-[#0B0C0E] placeholder:text-[#7E828C] focus:outline-none"
+          />
+          <button type="submit" disabled={!newName.trim()} className={`${action} disabled:opacity-40`}>
+            <ListPlus className="w-4 h-4" /> Créer la liste
+          </button>
+          {folder.id !== 'default' && (
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteFolder(folder.id);
+                setFolderId('default');
+              }}
+              className={`${action} !text-amber-400`}
+            >
+              <Trash2 className="w-4 h-4" /> Supprimer « {folder.name} »
+            </button>
+          )}
+        </form>
+      )}
+
+      {adding && (
+        <div className="fixed inset-0 z-50 bg-black/60" onClick={(e) => e.target === e.currentTarget && setAdding(false)}>
+          <QuickChannelList
+            title={folder.id === 'default' ? 'Ajouter aux favoris' : `Ajouter à « ${folder.name} »`}
+            channels={channels}
+            selectedIds={new Set(folder.channelIds)}
+            epgPrograms={epgPrograms}
+            onNeedGuide={onNeedGuide}
+            onSelect={(ch) => (folder.channelIds.includes(ch.id) ? onRemoveChannelFromFolder : onAddChannelToFolder)(folder.id, ch.id)}
+            onClose={() => setAdding(false)}
+          />
+        </div>
+      )}
+
+      {selected && (
+        <div role="dialog" aria-label={selected.name} data-local-dialog="true" className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#0F1217] p-5 space-y-4">
+            <div className="flex items-center gap-3">
+              <h2 className="flex-1 min-w-0 truncate text-lg font-semibold">{selected.name}</h2>
+              <button type="button" aria-label="Fermer" onClick={() => setSelectedId(null)} className="w-11 h-11 inline-flex items-center justify-center bg-[#171B22]">
+                <X className="w-5 h-5" />
               </button>
             </div>
-            {folderError && <p className="text-xs text-[#D9381E]">{folderError}</p>}
-          </form>
-        </div>
-
-        {/* Active Folder Channels */}
-        <div className="border border-[#DDDCD5] dark:border-[#22252A] bg-white dark:bg-[#111316] overflow-hidden">
-          <div className="p-4 border-b border-[#DDDCD5] dark:border-[#22252A] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F8F7F4] dark:bg-[#0B0C0E]">
-            <div>
-              <h2 className="font-display text-lg font-semibold uppercase tracking-wider text-[#121316] dark:text-[#F3F2EE]">
-                {activeFolder?.name || 'Mes Favoris'}
-              </h2>
-              <p className="text-xs text-[#5C5F66] dark:text-[#8E929B] font-mono-num">
-                {folderChannels.length} chaîne{folderChannels.length > 1 ? 's' : ''}
-              </p>
+            <div className="grid grid-cols-2 gap-3">
+              <button type="button" disabled={position <= 0} onClick={() => onMoveChannelInFolder(folder.id, selected.id, shown[position - 1].id)} className={`${action} justify-center disabled:opacity-40`}>
+                <ArrowLeft className="w-4 h-4" /> Avancer
+              </button>
+              <button
+                type="button"
+                disabled={position >= shown.length - 1}
+                onClick={() => onMoveChannelInFolder(folder.id, shown[position + 1].id, selected.id)}
+                className={`${action} justify-center disabled:opacity-40`}
+              >
+                Reculer <ArrowRight className="w-4 h-4" />
+              </button>
             </div>
-
-            {activeFolder && availableToAdd.length > 0 && (
-              <div className="flex items-center gap-2">
-                <label htmlFor="add-channel-select" className="sr-only">
-                  Ajouter une chaîne à cette liste
-                </label>
-                <select
-                  id="add-channel-select"
-                  value={channelToAdd}
-                  onChange={(e) => setChannelToAdd(e.target.value)}
-                  className="h-9 px-3 text-xs border border-[#DDDCD5] dark:border-[#2A2D34] bg-white dark:bg-[#111316] text-[#121316] dark:text-[#F3F2EE] focus:outline-none focus:border-[#D9381E] max-w-[240px]"
-                >
-                  <option value="">Ajouter une chaîne...</option>
-                  {availableToAdd.map((ch) => (
-                    <option key={ch.id} value={ch.id}>
-                      {ch.name} ({ch.category} · {ch.country})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={handleAddSelected}
-                  disabled={!channelToAdd}
-                  className="px-3.5 h-9 bg-[#121316] dark:bg-[#F3F2EE] hover:bg-[#2A2D34] dark:hover:bg-[#E2E0D8] text-white dark:text-[#08090B] text-xs font-semibold disabled:opacity-40 whitespace-nowrap"
-                >
-                  Ajouter
-                </button>
-              </div>
-            )}
+            {folders
+              .filter((f) => f.id !== folder.id)
+              .map((f) => {
+                const inside = f.channelIds.includes(selected.id);
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    aria-pressed={inside}
+                    onClick={() => (inside ? onRemoveChannelFromFolder : onAddChannelToFolder)(f.id, selected.id)}
+                    className={`${action} w-full justify-between`}
+                  >
+                    <span className="truncate">Aussi dans « {f.name} »</span>
+                    {inside ? <Check className="w-4 h-4 text-[#FF5A36]" /> : <Plus className="w-4 h-4" />}
+                  </button>
+                );
+              })}
+            <button
+              type="button"
+              onClick={() => {
+                onRemoveChannelFromFolder(folder.id, selected.id);
+                setSelectedId(null);
+              }}
+              className={`${action} w-full justify-center !text-amber-400`}
+            >
+              <Trash2 className="w-4 h-4" /> Retirer de « {folder.name} »
+            </button>
           </div>
-
-          {folderChannels.length === 0 ? (
-            <div className="p-10 text-center space-y-2">
-              <Star className="w-6 h-6 text-[#7E828C] mx-auto" />
-              <p className="text-sm font-medium text-[#121316] dark:text-[#F3F2EE]">
-                Ce bouquet ne contient encore aucune chaîne.
-              </p>
-              <p className="text-xs text-[#5C5F66] dark:text-[#8E929B]">
-                Sélectionnez une chaîne ci-dessus ou cliquez sur l’étoile dans le répertoire Direct.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#ECEAE3] dark:divide-[#1D2026]">
-              {folderChannels.map((ch, idx) => (
-                <div
-                  key={ch.id}
-                  className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F8F7F4] dark:hover:bg-[#16191E]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="text-xs font-mono-num text-[#7E828C] w-6">
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <div className="w-9 h-9 bg-[#F3F2EE] dark:bg-[#1C1F26] border border-[#DDDCD5] dark:border-[#2C3038] flex items-center justify-center font-display text-xs font-bold text-[#121316] dark:text-[#F3F2EE] shrink-0">
-                      {ch.shortCode}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#121316] dark:text-[#F3F2EE] truncate">{ch.name}</p>
-                      <p className="text-xs text-[#5C5F66] dark:text-[#8E929B] truncate">
-                        {ch.country} · {ch.category}
-                        {ch.sport ? ` · ${ch.sport}` : ''} · {ch.quality}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onMoveChannelInFolder(activeFolder.id, ch.id, 'up')}
-                      disabled={idx === 0}
-                      aria-label={`Monter ${ch.name}`}
-                      className="min-w-[34px] min-h-[34px] flex items-center justify-center text-[#5C5F66] dark:text-[#8E929B] hover:bg-[#ECEAE3] dark:hover:bg-[#22262D] disabled:opacity-30"
-                    >
-                      <ArrowUp className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onMoveChannelInFolder(activeFolder.id, ch.id, 'down')}
-                      disabled={idx === folderChannels.length - 1}
-                      aria-label={`Descendre ${ch.name}`}
-                      className="min-w-[34px] min-h-[34px] flex items-center justify-center text-[#5C5F66] dark:text-[#8E929B] hover:bg-[#ECEAE3] dark:hover:bg-[#22262D] disabled:opacity-30"
-                    >
-                      <ArrowDown className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onWatchChannel(ch)}
-                      className="px-3 h-9 bg-[#121316] dark:bg-[#F3F2EE] hover:bg-[#D9381E] dark:hover:bg-[#D9381E] text-white dark:text-[#08090B] dark:hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 ml-1 transition-colors"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      Lire
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveChannelFromFolder(activeFolder.id, ch.id)}
-                      aria-label={`Retirer ${ch.name} de ${activeFolder.name}`}
-                      className="min-w-[34px] min-h-[34px] flex items-center justify-center text-[#7E828C] hover:text-[#D9381E]"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
-      </div>
+      )}
     </div>
   );
 };

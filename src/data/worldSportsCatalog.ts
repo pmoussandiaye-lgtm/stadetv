@@ -50,6 +50,9 @@ const OFFICIAL_FR_CA_ROWS: OfficialRow[] = [
   ['cbc-kids-ca', 'CBC Kids', 'CBK', 'Canada', 'Jeunesse', '1080p', 'Anglais', 'https://amagi-streams.akamaized.net/hls/live/2120483/cbckids/master.m3u8'],
   ['knowledge-network-ca', 'Knowledge Network', 'KNW', 'Canada', 'Documentaires', '720p', 'Anglais', 'https://d1wal6k3d7ssin.cloudfront.net/out/v1/ea91db0906c847a4931b46a9ec36e77b/index.m3u8'],
   ['uvagut-tv-ca', 'Uvagut TV', 'UVA', 'Canada', 'Divertissement', '1080p', 'Inuktitut', 'https://hls.uvagut.tv/hls/uvagut/playlist.m3u8'],
+  ['france24-english-fr', 'France 24 English', 'F24', 'France', 'Actualités', '1080p', 'Anglais', 'https://live.france24.com/hls/live/2037218/F24_EN_HI_HLS/master_5000.m3u8'],
+  ['france24-arabe-fr', 'France 24 Arabe', 'F24', 'France', 'Actualités', '1080p', 'Arabe', 'https://live.france24.com/hls/live/2037222/F24_AR_HI_HLS/master_5000.m3u8'],
+  ['africa24-english-fr', 'Africa 24 English', 'A24', 'France', 'Actualités', '1080p', 'Anglais', 'https://edge20.vedge.infomaniak.com/livecast/ik:africa24english/manifest.m3u8'],
 ];
 const OFFICIAL_FR_CA_CHANNELS: SportsChannel[] = OFFICIAL_FR_CA_ROWS.map(
   ([id, name, shortCode, country, category, quality, language, streamUrl], idx) => ({

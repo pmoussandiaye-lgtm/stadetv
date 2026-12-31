@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SeriesEpisode, SportsChannel, VodSeriesItem } from '../types/iptv';
-import { episodeToReplay, isKidsVodCategory, pickGuideCandidates, profileKey, saveWatched, startWatching, topChannels } from './viewing';
+import { episodeToReplay, isKidsVodCategory, pickGuideCandidates, profileKey, saveWatched, startWatching, topChannels, withoutPresetFavorites } from './viewing';
 
 const series = { id: 's1', title: 'Ma série', categoryName: 'Séries', language: 'FR', synopsis: '', backdropKey: 'tennis', sourceId: 'x', sourceName: 'x', episodes: [] } as VodSeriesItem;
 const ep = (s: number, e: number): SeriesEpisode => ({ id: `${s}-${e}`, seasonNumber: s, episodeNumber: e, title: `T${e}`, durationMinutes: 40, streamUrl: 'https://x/y.mp4' });
@@ -38,6 +38,13 @@ test('most watched channels come first and vanished ones are ignored', () => {
   const ch = ['a', 'b', 'c'].map((id) => ({ id, category: 'Sport' }) as SportsChannel);
   assert.deepEqual(topChannels({ b: 50, gone: 90, a: 3 }, ['c', 'a'], ch).map((c) => c.id), ['b', 'a', 'c']);
   assert.equal(pickGuideCandidates([ch[2]], ch)[0].id, 'c');
+});
+
+test('preset favourites go away, starred channels stay', () => {
+  const preset = ['cbs-golazo-us', 'a2i-tv-sn', 'gms-tv-sn', 'africa24-sport-fr', 'france24-fr', 'cine-action-pluto-fr', 'real-madrid-tv-es'];
+  const clean = (channelIds: string[]) => withoutPresetFavorites([{ id: 'default', name: 'x', channelIds }])[0].channelIds;
+  assert.deepEqual(clean(['mine', ...preset]), ['mine']);
+  assert.deepEqual(clean(['france24-fr', 'mine']), ['france24-fr', 'mine']);
 });
 
 test('kids categories and profile keys', () => {

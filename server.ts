@@ -18,6 +18,7 @@ import {
   type XalamUpdateManifestJson,
 } from './src/utils/appUpdater.ts';
 import { registerWatchRooms } from './src/server/watchRooms.ts';
+import { registerCastStreams } from './src/server/castStreams.ts';
 import type { LiveMatchScore, SportCategory } from './src/types/iptv.ts';
 import { normalizeXtreamBaseUrl } from './src/utils/m3uParser.ts';
 import {
@@ -76,6 +77,7 @@ interface CastRoom {
 
 const castRooms = new Map<string, CastRoom>();
 const castUploadedFiles = new Map<string, CastUploadedFile>();
+let castStreams: ReturnType<typeof registerCastStreams> | null = null;
 
 /** Phones never need the media address, which can carry IPTV credentials. */
 function publicMedia(media: CastMediaState | null): CastMediaState | null {
@@ -125,6 +127,7 @@ function cleanupCastRoom(code: string): void {
     cleanupUploadedMediaFile(mediaId);
   }
   room.uploadedMediaIds.clear();
+  castStreams?.closeRoom(code);
   castRooms.delete(code);
 }
 
@@ -1307,6 +1310,9 @@ async function startServer() {
     stream.pipe(res);
   });
 
+  // Phone videos played on the TV, piece by piece (/api/cast/stream)
+  castStreams = registerCastStreams(app);
+
   // Watch together rooms (/api/watch-ws)
   const watchRooms = registerWatchRooms(app);
 
@@ -1375,7 +1381,7 @@ async function startServer() {
         return;
       }
 
-      const type = typeof msg.type === 'string' ? msg.type : '';
+      let type = typeof msg.type === 'string' ? msg.type : '';
       if (type === 'ping') {
         safeSendWs(ws, { type: 'pong', ts: Date.now() });
         return;
@@ -1439,7 +1445,7 @@ async function startServer() {
           castFailureCount(ip, 1);
           safeSendWs(ws, {
             type: 'room:error',
-            message: 'Code TV introuvable ou hors ligne. Ouvrez « Cast TV → Récepteur TV » sur votre téléviseur.',
+            message: 'Code introuvable. Ouvrez « Cast TV » sur la TV et vérifiez les 6 chiffres.',
           });
           return;
         }
@@ -1476,6 +1482,24 @@ async function startServer() {
       if (!room) return;
       room.lastActivityAt = Date.now();
 
+      if (type === 'stream:resume' && clientRole === 'phone') {
+        castStreams?.resume(joinedCode, clientId, ws, msg.streamId, msg.key);
+        return;
+      }
+
+      // A phone file becomes an address the TV can read, then follows the usual path
+      if (type === 'stream:offer' && clientRole === 'phone') {
+        const url = castStreams?.open(joinedCode, clientId, ws, msg);
+        if (!url) {
+          safeSendWs(ws, { type: 'room:error', message: 'Cette vidéo ne peut pas être envoyée.' });
+          return;
+        }
+        type = 'cast:load';
+        msg.media = { mode: 'upload', mediaKind: 'video', url, title: msg.title, subtitle: 'Vidéo du téléphone' };
+      } else if ((type === 'cast:load' || (type === 'cast:command' && msg.command === 'stop')) && clientRole === 'phone') {
+        castStreams?.closeRoom(joinedCode);
+      }
+
       if (type === 'cast:load' && clientRole === 'phone') {
         const rawMedia = (msg.media && typeof msg.media === 'object' ? msg.media : {}) as Record<string, unknown>;
         const mode =
@@ -1487,7 +1511,7 @@ async function startServer() {
             ? rawMedia.mediaKind
             : 'video';
         const url = typeof rawMedia.url === 'string' ? rawMedia.url.trim().slice(0, 2000) : undefined;
-        if (mode !== 'webrtc' && (!url || (!/^https?:\/\//i.test(url) && !url.startsWith('/api/cast/media/')))) {
+        if (mode !== 'webrtc' && (!url || (!/^https?:\/\//i.test(url) && !url.startsWith('/api/cast/media/') && !url.startsWith('/api/cast/stream/')))) {
           safeSendWs(ws, { type: 'room:error', message: 'Lien vidéo invalide.' });
           return;
         }
@@ -1577,6 +1601,7 @@ async function startServer() {
           room.activeMedia.updatedAt = Date.now();
         }
         if (rawState.stopped === true) {
+          castStreams?.closeRoom(joinedCode);
           room.activeMedia = null;
         }
         for (const { socket } of room.phones.values()) {

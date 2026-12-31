@@ -21,6 +21,7 @@ import {
 } from '../utils/castHelpers';
 import type { CastRemoteCommandEvent, TvPlaybackReport } from '../hooks/useXalamCast';
 import { isNativeApp } from '../utils/xtreamImport';
+import { getNativeCapabilities, launchNativeExoPlayer } from '../utils/nativeAndroidBridge';
 
 interface TvCastPlayerOverlayProps {
   media: CastMediaPayload;
@@ -56,6 +57,10 @@ export const TvCastPlayerOverlay: React.FC<TvCastPlayerOverlayProps> = ({
   const [playbackError, setPlaybackError] = useState<string>('');
   const [needsUserUnmute, setNeedsUserUnmute] = useState(false);
   const lastReportAtRef = useRef<number>(0);
+  const [buffering, setBuffering] = useState(true);
+  /** The picture takes the whole screen: the bars come back with any key or touch */
+  const [barsVisible, setBarsVisible] = useState(true);
+  const [activityAt, setActivityAt] = useState(0);
 
   const emitState = (force = false) => {
     const now = Date.now();
@@ -74,6 +79,7 @@ export const TvCastPlayerOverlay: React.FC<TvCastPlayerOverlayProps> = ({
   useEffect(() => {
     setPlaybackError('');
     setNeedsUserUnmute(false);
+    setBuffering(true);
 
     if (media.mediaKind === 'embed') return;
 
@@ -235,6 +241,26 @@ export const TvCastPlayerOverlay: React.FC<TvCastPlayerOverlayProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
+  useEffect(() => {
+    const wake = () => {
+      setBarsVisible(true);
+      setActivityAt(Date.now());
+    };
+    window.addEventListener('keydown', wake);
+    window.addEventListener('pointermove', wake);
+    window.addEventListener('pointerdown', wake);
+    return () => {
+      window.removeEventListener('keydown', wake);
+      window.removeEventListener('pointermove', wake);
+      window.removeEventListener('pointerdown', wake);
+    };
+  }, []);
+  useEffect(() => {
+    if (!isPlaying || playbackError || media.mediaKind === 'embed') return setBarsVisible(true);
+    const id = window.setTimeout(() => setBarsVisible(false), 5000);
+    return () => window.clearTimeout(id);
+  }, [isPlaying, playbackError, media.id, media.mediaKind, activityAt]);
+
   const togglePlayLocal = () => {
     const v = videoRef.current;
     if (!v) return;
@@ -268,7 +294,25 @@ export const TvCastPlayerOverlay: React.FC<TvCastPlayerOverlayProps> = ({
       data-testid="tv-cast-player-overlay"
       className="fixed inset-0 z-[70] bg-black text-white flex flex-col"
     >
-      <div className="h-14 px-4 sm:px-6 bg-black/90 border-b border-white/10 flex items-center justify-between gap-4 shrink-0">
+      {!barsVisible && (
+        <button
+          type="button"
+          aria-label="Afficher les commandes"
+          ref={(el) => {
+            // Invisible target for the OK key: no focus frame over the picture
+            el?.style.setProperty('outline', 'none', 'important');
+            el?.style.setProperty('box-shadow', 'none', 'important');
+            el?.style.setProperty('transform', 'none', 'important');
+            el?.focus({ preventScroll: true });
+          }}
+          onClick={() => {
+            setBarsVisible(true);
+            setActivityAt(Date.now());
+          }}
+          className="absolute inset-0 z-10 bg-transparent cursor-default"
+        />
+      )}
+      <div className={`h-14 px-4 sm:px-6 bg-black/90 border-b border-white/10 ${barsVisible ? 'flex' : 'hidden'} items-center justify-between gap-4 shrink-0`}>
         <div className="min-w-0 flex items-center gap-3">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#D9381E] text-white text-[11px] font-mono-num font-bold uppercase tracking-wider shrink-0">
             <Cast className="w-3.5 h-3.5" />
@@ -338,6 +382,8 @@ export const TvCastPlayerOverlay: React.FC<TvCastPlayerOverlayProps> = ({
               playsInline
               autoPlay
               poster={media.poster}
+              onWaiting={() => setBuffering(true)}
+              onPlaying={() => setBuffering(false)}
               onPlay={() => {
                 setIsPlaying(true);
                 emitState(true);
@@ -353,14 +399,27 @@ export const TvCastPlayerOverlay: React.FC<TvCastPlayerOverlayProps> = ({
                 emitState(false);
               }}
               onError={() => {
-                if (media.mediaKind !== 'webrtc') {
-                  setPlaybackError(
-                    'Ce format vidéo ou ce lien distant ne peut pas être lu directement dans le navigateur.'
-                  );
+                if (media.mediaKind === 'webrtc') return;
+                setBuffering(false);
+                // The TV's own player reads more formats (iPhone HEVC, MKV)
+                const url = media.url?.startsWith('/api/') ? resolveCastApiUrl(media.url) : media.url || '';
+                if (
+                  getNativeCapabilities().exoPlayer &&
+                  launchNativeExoPlayer({ url, title: media.title, bufferPreset: 'balanced', preferredAudioLang: 'auto', hardwareDecode: true }).ok
+                ) {
+                  return;
                 }
+                setPlaybackError('Cette TV ne peut pas lire cette vidéo.');
+                onReportState({ isPlaying: false, currentTime: 0, duration: 0, volume, isMuted, error: true });
               }}
               className="w-full h-full object-contain bg-black"
             />
+
+            {buffering && !playbackError && media.mediaKind !== 'webrtc' && (
+              <p role="status" className="absolute inset-0 flex items-center justify-center text-xl font-semibold bg-black/40">
+                {media.mode === 'upload' ? 'Chargement depuis le téléphone…' : 'Chargement…'}
+              </p>
+            )}
 
             {media.mediaKind === 'webrtc' && !incomingRemoteStream && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 p-6 text-center">
@@ -370,7 +429,7 @@ export const TvCastPlayerOverlay: React.FC<TvCastPlayerOverlayProps> = ({
                 </p>
                 <p className="text-xs text-white/70 max-w-md">
                   {webrtcStatus === 'failed'
-                    ? 'La liaison P2P a échoué sur ce réseau. Essayez le mode « Compatibilité / Seek TV » depuis votre téléphone.'
+                    ? 'La liaison directe a échoué. Mettez la TV et le téléphone sur le même Wi-Fi, puis réessayez.'
                     : 'Réception du flux vidéo local directement depuis la mémoire de votre téléphone.'}
                 </p>
               </div>
@@ -397,7 +456,7 @@ export const TvCastPlayerOverlay: React.FC<TvCastPlayerOverlayProps> = ({
       </div>
 
       {media.mediaKind !== 'embed' && (
-        <div className="px-4 sm:px-6 py-3 bg-black/95 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className={`px-4 sm:px-6 py-3 bg-black/95 border-t border-white/10 ${barsVisible ? 'flex' : 'hidden'} flex-wrap items-center justify-between gap-3 shrink-0`}>
           <div className="flex items-center gap-2">
             <button
               type="button"

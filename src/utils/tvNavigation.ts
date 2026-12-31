@@ -186,6 +186,11 @@ export function detectTvDevice(userAgent: string): boolean {
   );
 }
 
+/** A phone or tablet: it has a touch screen and is not a TV. */
+export function isHandheldDevice(nav: Pick<Navigator, 'userAgent' | 'maxTouchPoints'> = navigator): boolean {
+  return nav.maxTouchPoints > 0 && !detectTvDevice(nav.userAgent);
+}
+
 export interface SpatialRect {
   left: number;
   top: number;

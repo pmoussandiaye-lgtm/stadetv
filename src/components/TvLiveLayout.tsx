@@ -653,7 +653,7 @@ export const TvLiveLayout: React.FC<TvLiveLayoutProps> = ({
           )}
 
           <div className="hidden sm:flex mt-auto items-center justify-between gap-3 text-sm text-[#9BA0AB]">
-            <span className="truncate">OK : plein écran · Retour : liste</span>
+            <span className="truncate">OK : aperçu · OK encore : plein écran</span>
             {!activeReplay && canRefreshXtream && onRefreshXtream && (
               <button
                 type="button"
