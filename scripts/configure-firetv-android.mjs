@@ -370,9 +370,9 @@ public class XalamNativePlayerActivity extends AppCompatActivity {
         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
         root.addView(playerView);
 
-        // Transparent floating XALAM PRO badge
+        // Channel name, shown and hidden together with the controls
         TextView badge = new TextView(this);
-        badge.setText(title != null && !title.isEmpty() ? "XALAM PRO · " + title : "XALAM PRO");
+        badge.setText(title != null ? title : "");
         badge.setTextColor(Color.argb(215, 255, 255, 255));
         badge.setTextSize(13f);
         badge.setShadowLayer(4f, 0f, 2f, Color.BLACK);
@@ -383,6 +383,9 @@ public class XalamNativePlayerActivity extends AppCompatActivity {
         );
         badgeLp.setMargins(24, 24, 32, 0);
         root.addView(badge, badgeLp);
+        playerView.setControllerVisibilityListener(
+            (PlayerView.ControllerVisibilityListener) visibility -> badge.setVisibility(visibility)
+        );
 
         setContentView(root);
 

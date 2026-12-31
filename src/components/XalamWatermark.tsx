@@ -9,7 +9,6 @@ interface XalamWatermarkProps {
   config: ChannelWatermarkConfig;
   hasTopBar?: boolean;
   hasBottomControls?: boolean;
-  compact?: boolean;
 }
 
 export const XalamBrandMark: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
@@ -27,67 +26,35 @@ export const XalamBrandMark: React.FC<{ className?: string }> = ({ className = '
   </svg>
 );
 
-const DEFAULT_TRANSPARENT_LOGO_SRC = '/xalam-logo-transparent.png';
+/** Quiet one-color version of the mark, shown over a channel together with the player controls. */
+const XalamQuietMark: React.FC<{ className: string }> = ({ className }) => (
+  <svg viewBox="0 0 72 80" className={className} fill="#ffffff" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <polygon points="4,8 22,8 44,40 22,72 4,72 26,40" />
+    <polygon points="50,8 68,8 46,40 68,72 50,72 28,40" opacity="0.75" />
+  </svg>
+);
 
-const IMAGE_HEIGHT_BY_SIZE: Record<WatermarkSize, string> = {
-  sm: 'h-6 max-w-[112px]',
-  md: 'h-8 sm:h-9 max-w-[152px]',
-  lg: 'h-11 sm:h-12 max-w-[196px]',
-};
+const HEIGHT_BY_SIZE: Record<WatermarkSize, string> = { sm: 'h-5', md: 'h-6', lg: 'h-8' };
 
-const COMPACT_IMAGE_HEIGHT = 'h-5 max-w-[92px]';
-
-export const XalamWatermark: React.FC<XalamWatermarkProps> = ({
-  config,
-  hasTopBar = true,
-  hasBottomControls = true,
-  compact = false,
-}) => {
-  const [imgFailed, setImgFailed] = React.useState(false);
-
-  React.useEffect(() => {
-    setImgFailed(false);
-  }, [config.customLogoDataUrl]);
-
+export const XalamWatermark: React.FC<XalamWatermarkProps> = ({ config, hasTopBar = true, hasBottomControls = true }) => {
   if (!config.enabled) return null;
-
-  const posClass = getWatermarkPositionClasses(config.position, {
-    hasTopBar,
-    hasBottomControls,
-    compact,
-  });
-
-  const logoSrc = config.customLogoDataUrl || DEFAULT_TRANSPARENT_LOGO_SRC;
-  const isCustom = Boolean(config.customLogoDataUrl);
+  const height = HEIGHT_BY_SIZE[config.size];
 
   return (
     <div
       data-testid="xalam-channel-watermark"
       data-position={config.position}
-      data-transparent="true"
       aria-hidden="true"
-      className={`pointer-events-none select-none absolute z-20 transition-all duration-200 ${posClass}`}
-      style={{ opacity: config.opacity }}
+      className={`pointer-events-none select-none absolute z-20 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)] ${getWatermarkPositionClasses(
+        config.position,
+        { hasTopBar, hasBottomControls }
+      )}`}
+      style={{ opacity: Math.min(config.opacity, 0.5) }}
     >
-      {!imgFailed ? (
-        <img
-          src={logoSrc}
-          alt={isCustom ? 'Logo Xalam personnalisé' : 'Logo Xalam Pro transparent'}
-          onError={() => setImgFailed(true)}
-          className={`${compact ? COMPACT_IMAGE_HEIGHT : IMAGE_HEIGHT_BY_SIZE[config.size]} w-auto object-contain drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]`}
-        />
+      {config.customLogoDataUrl ? (
+        <img src={config.customLogoDataUrl} alt="" className={`${height} max-w-[120px] w-auto object-contain`} />
       ) : (
-        <div className="inline-flex items-center gap-1.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.92)]">
-          <XalamBrandMark className={compact ? 'w-4 h-4' : 'w-6 h-6'} />
-          <span
-            className={`font-display font-bold uppercase tracking-wider leading-none text-white flex items-baseline gap-1 ${
-              compact ? 'text-xs' : 'text-sm sm:text-base'
-            }`}
-          >
-            <span>XALAM</span>
-            <span className="text-[#FF5A36] text-[0.72em]">PRO</span>
-          </span>
-        </div>
+        <XalamQuietMark className={`${height} w-auto`} />
       )}
     </div>
   );

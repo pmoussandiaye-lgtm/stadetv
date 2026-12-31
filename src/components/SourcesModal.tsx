@@ -694,10 +694,10 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-[#121316] dark:text-[#F3F2EE]">
-                  Logo Xalam en incrustation sur toutes les chaînes
+                  Logo Xalam sur les chaînes
                 </h3>
                 <p className="text-xs text-[#5C5F66] dark:text-[#9699A0] mt-0.5">
-                  Votre logo apparaît en permanence sur chaque chaîne TV (direct, plein écran et mosaïque).
+                  Votre logo apparaît avec les commandes du lecteur, puis disparaît avec elles.
                 </p>
               </div>
               <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#121316] dark:text-[#F3F2EE] cursor-pointer shrink-0">

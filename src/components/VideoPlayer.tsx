@@ -1257,12 +1257,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         </div>
 
-        {/* Persistent Broadcast Xalam Logo Watermark Across All Channels */}
-        <XalamWatermark
-          config={watermarkConfig}
-          hasTopBar={!osdHidden}
-          hasBottomControls={!osdHidden}
-        />
+        {/* The logo comes and goes with the controls: nothing over the picture while watching */}
+        {!osdHidden && <XalamWatermark config={watermarkConfig} />}
 
         {/* On-Demand Technical Stream Info OSD (TiviMate / OTT Navigator style) */}
         {statsOsdOpen && (

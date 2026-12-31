@@ -2498,7 +2498,6 @@ export default function App() {
             ]}
             onOpenInMainPlayer={(ch) => handleSelectChannel(ch)}
             onExitMultiView={() => setSection('live')}
-            watermarkConfig={watermarkConfig}
           />
         )}
 
